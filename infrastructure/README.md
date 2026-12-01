@@ -963,8 +963,6 @@ sudo rm -rf /srv/bramble-mailbox/src
 
 If the trial later continues, leave the base image and the source tree in place and only remove them when the stack itself is removed (section 12).
 
-mit.
-
 ## 3. Dedicated user, size-limited data volume, token file
 
 Everything lives under `/srv/bramble-mailbox`, **outside `/srv/homelab`**, so no Backrest plan can see it (section 10).
