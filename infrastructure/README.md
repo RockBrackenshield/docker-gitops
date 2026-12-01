@@ -834,7 +834,7 @@ All clients use the admin account, with one 365-day token per device (section 6)
 
 # Bramble Mailbox host setup (infrastructure)
 
-> **Status: draft, nothing here is deployed.** The stack in `compose/infrastructure/bramble-mailbox/` references an image that does not exist yet. Every download, build and run in section 2 needs Rock's explicit per-item approval in his own words (court-wide rule 2.1). The digest in `compose.yaml` is an all-zero placeholder and must be replaced with the real digest after the approved build. Steps marked **UNVERIFIED** have not been run on a live node.
+> **Status: draft, nothing here is deployed.** The stack in `compose/infrastructure/bramble-mailbox/` references an image that does not exist yet. Section 2 is the operator sequence for building the image on the infrastructure node (pins, commands, checks and cleanup). The digest in `compose.yaml` is an all-zero placeholder and must be replaced with the real digest after that build, before merge. Steps marked **UNVERIFIED** have not been run on a live node.
 
 Bramble Mailbox is a store-and-forward sync server for the Bramble password manager. It holds only ciphertext and metadata (device public keys, message sizes, timestamps, delivery rows). Server licence AGPL-3.0-only. It is built from a pinned upstream commit, because upstream publishes no image. There is **no published host port**. The container joins the existing `infra_internal` Docker network, and Zoraxy proxies `https://<mailbox-host>` to `http://bramble-mailbox:7401` by container name. Reach it from the LAN and the tailnet through Zoraxy on 443, the same way as ntfy. There is no port forward, no Funnel and no public DNS name.
 
@@ -857,17 +857,113 @@ The stack's values live in a **dedicated Bitwarden Secrets Manager project for B
 
 The image runs as uid 1000 by default. `compose.yaml` overrides it with the dedicated user (the ntfy pattern), so the data volume and the token file belong to that user and nobody else. **UNVERIFIED:** that the application runs correctly as that uid with a read-only root filesystem. The pilot (section 8) is the test; if it fails, the fix is a reviewed change, not `privileged` or root.
 
-## 2. Image: build by hand, pinned by commit and digest
+## 2. Image: operator steps (run on the infrastructure node)
 
-There is no registry image. Build on the infrastructure node from the pinned upstream commit, never from a branch name:
+There is no registry image. You build it on the infrastructure node from one pinned upstream commit, never from a branch name. The steps below are the complete, ordered sequence: pins, commands, what to check, and how to clean up. Nothing here has been run on a live node; steps marked **UNVERIFIED** need a check the first time through.
 
-* Source: `bramble-sh/bramble` commit `1cb47264b89335a2e09b7d94748e009da2468183` (the commit is GPG-verified by GitHub). The Dockerfile is `services/mailbox/Dockerfile`.
-* Base image: `node:24-trixie-slim`, pinned in that Dockerfile by index digest `sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4` (Node 24.22.3).
-* Dependencies: the production closure is 10 npm packages, each integrity-hashed in upstream's `pnpm-lock.yaml`. The binary requests list them one by one.
-* Build command (run only after Rock approves that item): `docker build -f services/mailbox/Dockerfile -t bramble-mailbox:1cb47264b893 .` from the repository root (BuildKit).
-* Then record the image digest and commit it in `compose.yaml` in place of the placeholder. **UNVERIFIED:** which digest Docker reports for a locally built image depends on the node's image store (classic or containerd). Check `docker image inspect` on the node and use the digest Docker can resolve locally. `pull_policy: never` is set so Docker never fetches an image of the same name from a registry. The deploy gate compares the running image to this pin and fails if the pin is still all-zero.
-* CI's pin check (`tag@sha256:<64 hex>`) is satisfied by the placeholder and by the real digest alike. It cannot tell them apart, so the "do not merge with the placeholder" check is a human one until a CI step that rejects 64 zeros is added (that change needs Rock's OK for `.github/`). Before merge, `rg 'sha256:0{64}' compose/infrastructure/bramble-mailbox/compose.yaml` must find nothing.
-* Renovate is disabled for this stack (`renovate.json`), because there is no registry to watch. An upgrade is a new pinned commit, a new binary request and a fresh review. **Watch Node.js security releases by hand** (Renovate will not): [the vulnerability blog](https://nodejs.org/en/blog/vulnerability/) and the 24.x LTS line. The current pin is 24.22.3, which is itself the 11 November 2026 security release; 24.23.0 (30 November 2026) is a regular minor, not a security fix for 24.22.3. A later 24.x security release is a new binary request, and would be passed into the build as `NODE_IMAGE` (the Dockerfile's `ARG`) or by bumping the pin in a reviewed upstream commit.
+Do not run anything from the Bramble tree except the `docker build` in step 3 (it uses the tree only as a build context). Do not `docker run` the built image until the host setup in sections 3–5 is done and you are ready to deploy through Dockhand. Use `--pull=false` on the build so Docker does not fetch a newer `node` tag.
+
+**Pins recorded 1 Dec 2026** (read-only registry and GitHub checks; layer blobs were not downloaded). If upstream has moved, stop and re-check before using a different digest or commit.
+
+### Node security-release note
+
+The base image is Node **24.22.3**. [24.22.3](https://nodejs.org/en/blog/release/v24.22.3) (11 November 2026) is itself labelled a security release: it is the 24.x build from the [11 November 2026 advisory](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases), which was still the latest entry on [the vulnerability blog](https://nodejs.org/en/blog/vulnerability/) as of 1 December 2026 (no December 2026 security-release post). [24.23.0](https://nodejs.org/en/blog/release/v24.23.0) (30 November 2026) is a regular LTS minor, not a security release. Its only CVE mention is a documentation commit listing CVE-2026-106072 in the v24 changelog; that CVE was fixed earlier, in 24.22.1 (21 October 2026). So 24.23.0 does not claim to fix anything that still affects 24.22.3. The `24-trixie-slim` tag has since moved to 24.23.0; this pin stays on 24.22.3, which is what upstream tested, and the registry still serves that digest by hash.
+
+Renovate is disabled for this stack (`renovate.json`); there is no registry to watch. **Watch Node.js security releases by hand** on the vulnerability blog and the 24.x LTS line. A later 24.x security release is a reviewed pin bump, passed into the build as `NODE_IMAGE` (the Dockerfile's `ARG`) or by bumping the pin in a reviewed upstream commit. An upgrade of the mailbox itself is a new pinned commit and a fresh look at the lockfile.
+
+### 2.1 Pull the base image
+
+```bash
+docker pull node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+docker image inspect node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 \
+  --format '{{.Id}} {{.Os}}/{{.Architecture}}/{{.Variant}} {{.RepoDigests}}'
+```
+
+**Verify:** the second command prints `linux/arm64/v8`, and an Id equal to either the config digest `sha256:c49618901efcf05dd8e6344f9726a645ba7bc75c65ed5ecec9c53695341a9f76` (classic image store) or the arm64 manifest digest `sha256:629460a37a6998cb0c884021fee010c4af081115a2af984c85a09cd9e3de572e` (containerd image store). `RepoDigests` contains `node@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4`. Any other value: stop and remove the image (step 2.6). About 83 MB compressed (five arm64 layers); allow a few hundred MB unpacked. This is a pull only: no container is created.
+
+The pin is the OCI index digest, exactly as on line 13 of `services/mailbox/Dockerfile` at the commit in step 2.2. Docker resolves it to the arm64 child manifest `sha256:629460a37a6998cb0c884021fee010c4af081115a2af984c85a09cd9e3de572e`. There is no image signature (no cosign tag, empty referrers list); the guarantee is the digest pin plus Docker Hub's official-image provenance.
+
+### 2.2 Check out the pinned source
+
+Put the tree in a scratch directory **outside `/srv/homelab`**, so no Backrest plan can see it. Do not run `npm`, `pnpm`, `node`, or any script from it.
+
+```bash
+sudo install -d -m 0755 /srv/bramble-mailbox/src
+sudo chown "$USER:$USER" /srv/bramble-mailbox/src
+git clone https://github.com/bramble-sh/bramble.git /srv/bramble-mailbox/src
+git -C /srv/bramble-mailbox/src checkout --detach 1cb47264b89335a2e09b7d94748e009da2468183
+git -C /srv/bramble-mailbox/src rev-parse HEAD
+```
+
+**Verify:** `rev-parse` prints `1cb47264b89335a2e09b7d94748e009da2468183` exactly. The Dockerfile is `services/mailbox/Dockerfile`. On 1 December 2026 this commit was still the head of `main` and GitHub showed it as GPG-verified; a later `main` is not what you build.
+
+### 2.3 Build the mailbox image
+
+From the checkout root (BuildKit; Docker's default builder). `--pull=false` keeps the base you just verified.
+
+```bash
+cd /srv/bramble-mailbox/src
+docker build --pull=false -f services/mailbox/Dockerfile -t bramble-mailbox:1cb47264b893 .
+```
+
+The Dockerfile runs `corepack enable`, then `pnpm install --frozen-lockfile --prod --ignore-scripts --filter bramble-mailbox-server`. That is expected to fetch:
+
+* `pnpm@10.33.0` (from the npm registry, via corepack). Integrity `sha512-EFaLtKavtYyes2MNqQzJUWQXq+vT+rvmc58K55VyjaFJHp21pUTHatjrdXD1xLs9bGN7LLQb/c20f6gjyGSTGQ==`. It declares no dependencies. The repo's `packageManager` field has no hash, so corepack trusts the registry.
+* The production npm closure, ten packages, integrities from `pnpm-lock.yaml` at this commit (each also matched the npm registry, read-only, on 1 December 2026). None of them declares an install script. `better-sqlite3` ships its own arm64 `.node` binary; install scripts are not run (`--ignore-scripts`).
+
+  | Package | Integrity |
+  |---|---|
+  | `hono@4.13.18` | `sha512-H9q/E1XizaWstJxUW881dmLxEj+t/TrGGnyxINkm4+sK0qUwsMtFdo2BWI9Vs3cIS19MU6b6iCijoUoEf4f3DA==` |
+  | `@hono/node-server@2.1.8` | `sha512-jdf7FHh6A1lzjpHHQUgxsg2GeER2vMetnAOfeActzcoli6jamlK+NAwL6Dsr5Fl3BS3tYUQzCdtZjU8Qxv7bEA==` |
+  | `@hono/zod-validator@0.9.1` | `sha512-iiv6w0qrIc0arfvCtUqBWsvl4fXjzaTcQcCJTTtCnkawF9HHGE+KjEl0ox3gQJ6rKZEgE3mLExlQCF72M+mNuw==` |
+  | `better-sqlite3@13.0.3` | `sha512-RbOBxmLBG8uvFUc15X9+9SFemKcQ0WBuISBVkpuiaUB2qblC8UWlHEjdWVoZ8AdhSwmoEgsiXKfopX0CQxaACQ==` |
+  | `drizzle-orm@0.45.4` | `sha512-NiM1YZpJ2UxyeE67DpDDZ+Tsw4YLX3trSlkNT7Tm9eKoUNb1LvaAaQzXgYQsWs+AQ9TUmmwMmBOCXuqqxUWKKQ==` |
+  | `zod@4.6.7` | `sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==` |
+  | `node-addon-api@8.9.2` | `sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==` |
+  | `@types/better-sqlite3@9.6.0` | `sha512-ZEEwBSgMu7GYJOynoagg5X9JbxfL6dTJDsgViJIqh67jV44kyOr9RXfmFjLK5rzC4MWssP06t9hu/JwGDnUbCg==` |
+  | `@types/node@24.13.3` | `sha512-Dh8vAsV36ig5wa9OX4pXvMc9D3Veibfw2wix0CUwYODLD8nkj9UsLjASr49nPg+2eKzxhBV+v7L8pXvT4e639Q==` |
+  | `undici-types@7.18.2` | `sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==` |
+
+**Verify:** the build finishes without error. If the build output names any package that is not in the table (and is not `pnpm` itself), stop and do not run the image; that is a different closure than the one reviewed. The type-only packages may or may not be installed; either is fine if nothing else appears. Do not start a container yet.
+
+### 2.4 Record the image ID in the compose pin
+
+```bash
+docker image inspect bramble-mailbox:1cb47264b893 --format '{{.Id}} {{json .RepoDigests}} {{.Os}}/{{.Architecture}}'
+```
+
+**UNVERIFIED** on this node: a locally built image often has an Id (the config digest on a classic store, sometimes the manifest digest on containerd) and no `RepoDigests` entry, because it was never pushed. Take the 64 hex characters of `.Id` (the part after `sha256:`) and replace the all-zero placeholder in `compose/infrastructure/bramble-mailbox/compose.yaml` so the line reads:
+
+```yaml
+image: bramble-mailbox:1cb47264b893@sha256:<64-hex-from-Id>
+```
+
+Leave `pull_policy: never` as it is. Then check that Docker can resolve the pinned reference:
+
+```bash
+docker image inspect bramble-mailbox:1cb47264b893@sha256:<64-hex-from-Id> --format '{{.Id}}'
+```
+
+**Verify:** that inspect prints the same Id. If it cannot resolve the pin, do not invent a registry push; stop and use a node-local variable for the gate to check, which needs a reviewed compose change. Commit the replaced pin on `logos/bramble-mailbox` (or a follow-up) before merge. CI's existing pin regex accepts all-zero, so also run `rg 'sha256:0{64}' compose/infrastructure/bramble-mailbox/compose.yaml` and confirm it finds nothing. The deploy gate fails if the placeholder is still there, and it compares the running container's image to this pin.
+
+### 2.5 After the pin is in place
+
+Finish sections 3–5 (user, volume, token, Zoraxy rule) if they are not done, deploy the stack from Dockhand, then run the deploy gate in section 6 against `https://<mailbox-host>`. Do not point a client at the server until the gate prints `GATE PASSED`.
+
+### 2.6 Cleanup (if you stop or the inspect in 2.1 does not match)
+
+Do not run `docker image prune` or `docker system prune`.
+
+```bash
+docker image rm bramble-mailbox:1cb47264b893 || true
+docker image rm node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+docker image ls --digests 'bramble-mailbox' ; docker image ls --digests node
+sudo rm -rf /srv/bramble-mailbox/src
+```
+
+If the trial later continues, leave the base image and the source tree in place and only remove them when the stack itself is removed (section 12).
+
+mit.
 
 ## 3. Dedicated user, size-limited data volume, token file
 
