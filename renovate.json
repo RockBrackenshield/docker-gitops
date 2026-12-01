@@ -15,6 +15,11 @@
       "description": "Major updates get their own PR (separateMajorMinor) and an extra label",
       "matchUpdateTypes": ["major"],
       "addLabels": ["major"]
+    },
+    {
+      "description": "bramble-mailbox is built by hand from a pinned upstream commit (infrastructure/README.md, Bramble Mailbox host setup). It has no registry to watch, so Renovate stays off it.",
+      "matchFileNames": ["compose/infrastructure/bramble-mailbox/compose.yaml"],
+      "enabled": false
     }
   ]
 }

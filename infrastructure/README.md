@@ -832,6 +832,158 @@ All clients use the admin account, with one 365-day token per device (section 6)
 
 ---
 
+# Bramble Mailbox host setup (infrastructure)
+
+> **Status: draft, nothing here is deployed.** The stack in `compose/infrastructure/bramble-mailbox/` references an image that does not exist yet. Every download, build and run in section 2 needs Rock's explicit per-item approval in his own words (court-wide rule 2.1). The digest in `compose.yaml` is an all-zero placeholder and must be replaced with the real digest after the approved build. Steps marked **UNVERIFIED** have not been run on a live node.
+
+Bramble Mailbox is a store-and-forward sync server for the Bramble password manager. It holds only ciphertext and metadata (device public keys, message sizes, timestamps, delivery rows). Server licence AGPL-3.0-only. It is built from a pinned upstream commit, because upstream publishes no image. Reach it only over the tailnet, through Tailscale Serve (HTTPS). There is no port forward, no Funnel and no public DNS name.
+
+What the server can still do to you, so you can judge the risk (from the Bramble feasibility review, verified in code at the pinned commit):
+
+* A request signature is valid for 5 minutes and is neither remembered nor bound to this host. Anyone who can read one request on the wire can replay it during that window. Tailscale's WireGuard plus HTTPS covers that on the way in; the shared token (below) is the second lock.
+* Removing a device does **not** rotate the vault key. A removed or lost device can still decrypt any ciphertext it already holds or can still fetch. Rotating the token and wiping the server data limits what it can fetch; it cannot take back what it already has. See [the removed-device runbook](../docs/runbooks/bramble-mailbox-removed-device.md).
+* There is no rate limiting on the self-hosted Node server, and CORS allows any origin. Both are why the port must stay on the tailnet.
+* The token gate has one built-in bypass, `/v1/accounts/*`. The self-hosted entry point registers no such route (only the hosted one does), so it answers 404. Do not "fix" that by running the hosted entry point.
+
+## 1. Variables (pre-deploy checklist)
+
+The stack's values live in a **dedicated Bitwarden Secrets Manager project for Bramble Mailbox**. It holds **no token**: the access token is a host file (section 3).
+
+| Variable | Required | Notes |
+|---|---|---|
+| `INFRA_LAN_IP` | **yes** | The infrastructure node's LAN address. Port 7401 binds to it. **Empty fails closed**: Compose rejects the empty `host_ip` and the stack doesn't deploy. CI uses the TEST-NET placeholder from `.github/ci.env`. |
+| `BRAMBLE_MAILBOX_UID`, `BRAMBLE_MAILBOX_GID` | **yes** | The dedicated `bramble-mailbox` system user from section 2. Empty values make `user: ":"`, which Docker rejects. |
+
+After deploying, `docker inspect bramble-mailbox` should show port 7401 bound to `<infra-lan-ip>`, not `0.0.0.0` or `::`. The deploy gate (section 6) checks this.
+
+The image runs as uid 1000 by default. `compose.yaml` overrides it with the dedicated user (the ntfy pattern), so the data volume and the token file belong to that user and nobody else. **UNVERIFIED:** that the application runs correctly as that uid with a read-only root filesystem. The pilot (section 8) is the test; if it fails, the fix is a reviewed change, not `privileged` or root.
+
+## 2. Image: build by hand, pinned by commit and digest
+
+There is no registry image. Build on the infrastructure node from the pinned upstream commit, never from a branch name:
+
+* Source: `bramble-sh/bramble` commit `1cb47264b89335a2e09b7d94748e009da2468183` (the commit is GPG-verified by GitHub). The Dockerfile is `services/mailbox/Dockerfile`.
+* Base image: `node:24-trixie-slim`, pinned in that Dockerfile by index digest `sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4`.
+* Dependencies: the production closure is 10 npm packages, each integrity-hashed in upstream's `pnpm-lock.yaml`. The binary requests list them one by one.
+* Build command (run only after Rock approves that item): `docker build -f services/mailbox/Dockerfile -t bramble-mailbox:1cb47264b893 .` from the repository root (BuildKit).
+* Then record the image digest and commit it in `compose.yaml` in place of the placeholder. **UNVERIFIED:** which digest Docker reports for a locally built image depends on the node's image store (classic or containerd). Check `docker image inspect` on the node and use the digest Docker can resolve locally. `pull_policy: never` is set so Docker never fetches an image of the same name from a registry.
+* CI's pin check (`tag@sha256:<64 hex>`) is satisfied by the placeholder and by the real digest alike. It cannot tell them apart, so the "do not merge with the placeholder" check is a human one: `rg 0{64} compose/infrastructure/bramble-mailbox/compose.yaml` must find nothing before merge.
+* Renovate is disabled for this stack (`renovate.json`), because there is no registry to watch. An upgrade is a new pinned commit, a new binary request and a fresh review. Watch upstream releases by hand.
+
+## 3. Dedicated user, size-limited data volume, token file
+
+Everything lives under `/srv/bramble-mailbox`, **outside `/srv/homelab`**, so no Backrest plan can see it (section 10).
+
+```bash
+# Dedicated system user, not shared with any human group.
+sudo groupadd --system bramble-mailbox && sudo useradd --system --no-create-home --shell /usr/sbin/nologin -g bramble-mailbox bramble-mailbox
+id bramble-mailbox                        # put these numbers in Bitwarden as BRAMBLE_MAILBOX_UID / BRAMBLE_MAILBOX_GID
+sudo install -d -m 0755 /srv/bramble-mailbox
+sudo install -d -m 0700 -o bramble-mailbox -g bramble-mailbox /srv/bramble-mailbox/secrets
+```
+
+**Size-limited data volume (the global disk cap).** `QUOTA_BYTES` is per mailbox, not global, so the real cap is a fixed-size loop file system. 2 GiB is the starting size; allocate it for real (not sparse) so the cap is a reservation.
+
+```bash
+sudo fallocate -l 2G /srv/bramble-mailbox/data.img
+sudo mkfs.ext4 -q -m 0 -L bramble-mbx /srv/bramble-mailbox/data.img
+sudo install -d -m 0755 /srv/bramble-mailbox/data
+# Make the empty mount point immutable BEFORE mounting, so that if the mount is ever
+# missing, the container cannot write onto the root file system underneath.
+sudo chattr +i /srv/bramble-mailbox/data
+echo '/srv/bramble-mailbox/data.img /srv/bramble-mailbox/data ext4 loop,nofail,nodev,nosuid,noexec 0 2' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount /srv/bramble-mailbox/data
+sudo chown bramble-mailbox:bramble-mailbox /srv/bramble-mailbox/data && sudo chmod 0700 /srv/bramble-mailbox/data
+findmnt /srv/bramble-mailbox/data         # must show the loop mount; df -h shows the 2G size
+```
+
+`nofail` keeps a missing image from blocking boot (and with it DNS on this node). The fstab mount is ordered before Docker starts, because local mounts come before `local-fs.target`. **UNVERIFIED:** confirm after the first reboot that the mount is present before the container starts (`findmnt`, then `docker ps`). If the mount is missing, the container fails to start on the immutable empty directory, which is the intended fail-closed behaviour.
+
+**Token file.** Create the token in Bitwarden (generator: 40 characters, upper and lower case letters and digits only, no symbols; the server accepts only `A-Z a-z 0-9 _ -`, at least 16, and this stack requires 32). Then create the file by pasting it, never on a command line (the same procedure as section 7.1 of the ntfy setup):
+
+```bash
+sudo -s
+umask 077
+cat > /srv/bramble-mailbox/secrets/mailbox-token
+# paste the token from the Bitwarden item "bramble-mailbox token", press Enter, then Ctrl-D
+chown bramble-mailbox:bramble-mailbox /srv/bramble-mailbox/secrets/mailbox-token && chmod 0400 /srv/bramble-mailbox/secrets/mailbox-token
+exit
+sudo stat -c '%U:%G %a' /srv/bramble-mailbox/secrets/mailbox-token   # expect bramble-mailbox:bramble-mailbox 400
+```
+
+The server reads the token once at start. To change it, change the file and restart the container (the removed-device runbook has the whole sequence). The token is never in the compose file, in `docker inspect`, or in Bitwarden project variables the stack reads. Bitwarden is its backup.
+
+## 4. Host firewall (infrastructure node)
+
+The only legitimate client of `<infra-lan-ip>:7401` is Tailscale Serve, running on this same node (`network_mode: host`), which connects locally. LAN hosts and tailnet routed traffic have no reason to reach the port. **The firewall script in `host/firewall/` has no rule for 7401 yet**, so until one is added the port answers to any LAN host that has the token. Because Tailscale accepts all traffic from `tailscale0` ahead of `DOCKER-USER` on this node (see section 3 of the ntfy setup, which explains why), use the `raw PREROUTING` rule, which sees only traffic that arrives from outside the node:
+
+```bash
+sudo iptables -t raw -I PREROUTING -p tcp -d <infra-lan-ip> --dport 7401 -j DROP
+sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctdir ORIGINAL --ctorigdstport 7401 -j DROP
+```
+
+**UNVERIFIED** (not run on a live node; locally originated traffic should skip `PREROUTING`, so Serve keeps working). Make it permanent only through a reviewed change to `host/firewall/homelab-firewall.sh` and its test, which needs Rock's OK like any firewall change. Until then the rules above do not survive a reboot. The alternative that needs no firewall at all is `host_ip: 127.0.0.1` in `compose.yaml` (Serve runs on the host, so it still reaches it); it is stricter than the plan, so it is Rock's call.
+
+Also check the tailnet policy (section 5 of the Paperless setup): it must not let tailnet sources reach `<infra-lan-ip>:7401` through the subnet route.
+
+## 5. Tailscale HTTPS for phones and laptops
+
+Phones and desktop apps need HTTPS to a name they trust. Tailscale Serve provides it with a publicly trusted certificate and no port forward. It runs inside the existing `tailscale` container (no new image, no Zoraxy involvement).
+
+1. In the Tailscale admin console, turn on **MagicDNS** and **HTTPS certificates**. Note: the node's name goes into public Certificate Transparency logs, so it should be a neutral name (no family or product name).
+2. On the node (**UNVERIFIED**, port 443 is left alone; 8443 avoids a clash with anything else you serve):
+
+```bash
+docker exec tailscale tailscale serve --bg --https=8443 http://<infra-lan-ip>:7401
+docker exec tailscale tailscale serve status      # must say "(tailnet only)", never "Funnel on"
+```
+
+3. Keep **Funnel off** for this node. Never run `tailscale funnel` for this service; the tailnet policy should not grant the `funnel` attribute to it.
+4. Clients use `https://<tailscale-node-name>.<tailnet-name>.ts.net:8443`. Plain `http://` is never entered in the app. Limit who can reach the node in the tailnet policy to Rock's own devices.
+5. Serve configuration lives in the Tailscale state; a Dockhand redeploy of the tailscale stack should keep it. **UNVERIFIED:** check `tailscale serve status` after the first redeploy.
+6. Tailscale Serve is a deviation from the earlier sketch, which put Zoraxy in front: Tailscale issues the certificate, and Zoraxy would have needed it imported and renewed by hand every 90 days.
+
+## 6. Deploy gate (run after every deploy and every token change)
+
+`compose/infrastructure/bramble-mailbox/deploy-gate.sh` is read-only and never prints the token. It checks the token file (mode, one line, 32+ allowed characters), that the data directory is its own size-limited mount, that the clock is NTP-synchronised, that port 7401 is published on one address, that `/health` answers, and, the important one, **that an unauthenticated `GET /v1/` returns `403` with `token_required`**. Without a token the server answers `401 bad_signature` and is open to any client that can sign a request, so any other answer is a failure.
+
+```bash
+cd /srv/homelab/docker-gitops/compose/infrastructure/bramble-mailbox
+sudo ./deploy-gate.sh http://<infra-lan-ip>:7401                        # full gate on the node
+./deploy-gate.sh --probe-only https://<tailscale-node-name>.<tailnet-name>.ts.net:8443   # from a tailnet device
+```
+
+A failed gate means: `docker stop bramble-mailbox` (not `down -v`), fix the cause, run it again. No client is pointed at the server until both runs print `GATE PASSED`. The container's own healthcheck repeats the token and disk checks every minute, so Dockhand shows it unhealthy if either breaks later. From a LAN host (not the node), the same probe against the LAN address should **fail to connect** once section 4's rules are in.
+
+## 7. Time sync
+
+A request whose time differs from the server's by more than 5 minutes is refused, and a Raspberry Pi has no battery clock. The node must be NTP-synchronised: `timedatectl show -p NTPSynchronized --value` prints `yes` (the gate checks this). Phones and desktops are on automatic network time. A device with a wrong clock will see "stale time" errors, not data loss.
+
+## 8. Clients and the pilot
+
+* **Pilot one desktop first.** Point a single desktop at the server, with HTTPS URL and token, and watch it for a few days before any phone or second desktop. The pilot confirms the dedicated-user, read-only-root setup (section 1), the volume cap, the Serve URL, and what the app shows when the token is wrong or the server is down (a mailbox outage must show as "didn't accept"/"offline" and never as data loss; the vault stays on the devices).
+* **Client version check before pairing any device.** Device-list changes are signed in newer clients, and an old client cannot verify them. Read upstream's release notes and `packages/core/src/flags.json` at the release tag you install, and use only a client release that has the signed roster enabled. **UNVERIFIED:** the first such release is not known to this repo.
+* The server is optional for the vault itself: the passwords never depend on it. If the server is down, devices keep working locally and catch up later.
+
+## 9. Logs
+
+Container logs rotate (`json-file`, 10 MiB x 3, set in `compose.yaml`). The server logs error messages only, not paths, headers or keys. Zoraxy is not in this path (section 5), so there is no Zoraxy access log for it. **Do not turn on request logging anywhere** (Tailscale Serve, a proxy, or a debug flag): mailbox ids appear in URL paths. If a proxy is ever put in front, give it a short log retention.
+
+## 10. Backups: none, on purpose
+
+The data directory is **not** backed up. The location is outside `/srv/homelab`, so the Backrest plans cannot reach it, and **no plan may be added for it**. Reasons: the content is encrypted but not meant to be kept; a snapshot would keep ciphertext that a removed device could still decrypt long after the server forgot it; and the data is rebuildable (every device holds the full vault and re-sends). The token file is not backed up either; Bitwarden is its backup. If the volume is lost, create it again (section 3), start the stack, and each device re-creates its mailbox on its next sync. **UNVERIFIED:** how each client app behaves after a server wipe; the pilot should include one.
+
+## 11. Disk alert
+
+The loop volume is the cap. The container healthcheck turns **unhealthy at 85% full**, which Dockhand shows. Writes beyond the cap fail inside the volume and the server answers errors, not the host's disk fill. A push alert (ntfy) for this is **not wired yet**; it needs its own topic and token and is a separate change with Rock's OK. Until then, check `df -h /srv/bramble-mailbox/data` on a regular schedule.
+
+## 12. Removing a device, and removing the stack
+
+* A removed or lost device: follow [`docs/runbooks/bramble-mailbox-removed-device.md`](../docs/runbooks/bramble-mailbox-removed-device.md). Rotating the token is part of it.
+* Remove the stack: stop it in Dockhand (`docker stop bramble-mailbox`), run `docker compose -p bramble-mailbox down` (never with `-v`), `tailscale serve reset` for the 8443 entry, `sudo umount /srv/bramble-mailbox/data`, remove the fstab line, `sudo chattr -i /srv/bramble-mailbox/data`, `sudo rm -r /srv/bramble-mailbox`, `docker rmi` the built image, and remove the token item in Bitwarden. Wiping is intended: the data is not backed up.
+
+---
+
 # Rebuilding a node
 
 The files are in [`host/`](../host/README.md); its README has the details for each step. Values in `<angle brackets>` are placeholders.
@@ -843,8 +995,8 @@ The files are in [`host/`](../host/README.md); its README has the details for ea
 5. **Restore** from Backrest if needed (restore runbook, separate).
 6. **Check the clone with the OS's git**, then run `sudo /srv/homelab/docker-gitops/host/bootstrap.sh` on the node, or `ssh -t <admin-user>@<node> 'sudo /srv/homelab/docker-gitops/host/bootstrap.sh'`.
 7. **Revoke the bootstrap access token** right after the run.
-8. **Dockhand takes over** (infrastructure). Tunnel to the UI (`ssh -L 3000:127.0.0.1:3000 <admin-user>@infrastructure`), turn on authentication, run `bootstrap.sh --unlock-dockhand`, bind each stack to its Bitwarden project, and deploy in order: AdGuard, Zoraxy, Tailscale (`docker compose -p tailscale down` first, then deploy it from Dockhand), ntfy, Backrest. Core's stacks follow through Hawser once its separate review is done.
-9. **Manual steps that stay manual:** the printer (section 7 above), the tailnet policy (section 5), Zoraxy rules and access lists, ntfy users and device tokens, Backrest's ntfy token file, hooks and plans, Paperless first-start cleanup (section 9).
+8. **Dockhand takes over** (infrastructure). Tunnel to the UI (`ssh -L 3000:127.0.0.1:3000 <admin-user>@infrastructure`), turn on authentication, run `bootstrap.sh --unlock-dockhand`, bind each stack to its Bitwarden project, and deploy in order: AdGuard, Zoraxy, Tailscale (`docker compose -p tailscale down` first, then deploy it from Dockhand), ntfy, Backrest, and Bramble Mailbox only after its host setup and image build (section "Bramble Mailbox host setup"). Core's stacks follow through Hawser once its separate review is done.
+9. **Manual steps that stay manual:** the printer (section 7 above), the tailnet policy (section 5), Zoraxy rules and access lists, ntfy users and device tokens, Backrest's ntfy token file, hooks and plans, Paperless first-start cleanup (section 9), Bramble Mailbox's loop volume, token file and `tailscale serve` entry (not in any backup; recreate them from "Bramble Mailbox host setup").
 10. **Verify** with the checklist in [`host/README.md`](../host/README.md#verify).
 
 Accepted risk (Rock, Nov 11, 2026: "No, keep the Tailscale setup as it is" and "Leave TS_AUTHKEY in Dockhand's Bitwarden project as it is"): once Dockhand deploys the tailscale stack, its auth key is reused on every container start, is visible in `docker inspect` and the container's command line, and, if untagged, the node's key expires after 180 days unless key expiry is turned off for that machine in the Tailscale admin console.

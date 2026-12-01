@@ -10,6 +10,7 @@ They are drafts. Review and merge them before use.
 | [dockhand-deploy-rollback.md](dockhand-deploy-rollback.md) | Deploy a change that landed on `main`, or roll back a bad image |
 | [host-os-updates.md](host-os-updates.md) | Patch Raspberry Pi OS on a node |
 | [bws-token-rotation.md](bws-token-rotation.md) | Revoke a bootstrap token, rotate the Dockhand Secrets Manager token, rotate ntfy tokens, or handle a lost card |
+| [bramble-mailbox-removed-device.md](bramble-mailbox-removed-device.md) | A device paired with the self-hosted Bramble Mailbox was removed, lost or stolen: remove it, rotate the access token, optionally wipe the server data |
 
 Node bootstrap and a lost-Pi rebuild are already in the repository. Do not duplicate them:
 
