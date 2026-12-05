@@ -6,7 +6,7 @@
 # and tokens. Configured with NTFY_* environment variables only (no server.yml).
 services:
   ntfy:
-    image: binwiederhier/ntfy:v2.38.1@sha256:038da2be5e668fee6d36a62884eea48975e1b71c29a56964e5298c1b9165a573
+    image: binwiederhier/ntfy:v2.38.3@sha256:874299b207a9815e7a0cf551b3a094241db7604fa2d274bbd86f569154b6ea51
     container_name: ntfy
     restart: unless-stopped
     command: ["serve"]          # image ENTRYPOINT is "ntfy"; no server.yml is used
