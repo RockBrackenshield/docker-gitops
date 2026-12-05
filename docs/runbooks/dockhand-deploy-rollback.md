@@ -57,7 +57,7 @@ Only checks that already exist in the repo. Skip those that do not apply to the 
 
 - Paperless: `docker inspect paperless paperless-samba` shows ports 8000 and 445 bound to `<CORE_LAN_IP>`, not `0.0.0.0` or `::` (`infrastructure/README.md` §1).
 - ntfy: `docker inspect ntfy` shows port 2586 bound to `<INFRA_LAN_IP>` (`infrastructure/README.md` ntfy §1).
-- AdGuard: the container healthcheck in `compose/infrastructure/adguard/compose.yaml` is `wget` of `http://127.0.0.1:80/` inside the container. **UNVERIFIED** as a day-2 operator check, but it is the check the compose file defines.
+- AdGuard: the container healthcheck in `compose/infrastructure/adguard/compose.yaml` is the image's busybox `nslookup` of `healthcheck.home.arpa` against `127.0.0.1:53`. It needs the local rewrite rule in `infrastructure/README.md` (DNS resilience). **UNVERIFIED** as a day-2 operator check, but it is the check the compose file defines.
 - Backrest version bump: re-check that the Command hook still logs only the rendered script and output, and rerun `infrastructure/README.md` §7.3 step 4 (no token in Backrest logs).
 - Tailscale container restart (including after a Renovate bump): from a LAN host and a tailnet device, `http://<INFRA_LAN_IP>:2586` must still time out, including after `docker restart tailscale`. The raw `PREROUTING` rule is the backstop (`infrastructure/README.md` ntfy §3). Do not `systemctl restart homelab-firewall-early` (`host/README.md`).
 - Dockhand itself: an anonymous `GET /api/secret-providers` on loopback still returns 403 after unlock (`host/README.md`).
