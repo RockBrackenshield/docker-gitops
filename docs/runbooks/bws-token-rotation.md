@@ -17,7 +17,7 @@ Use it when:
 
 Out of scope:
 
-- SOPS or age (not used in this repo).
+- SOPS/age key handling and rotation: [`host/README.md`](../../host/README.md#sops-age-keys-infrastructure) and [`infrastructure/README.md`](../../infrastructure/README.md#secret-providers-for-tailscale-and-adguard-infrastructure). This runbook covers Bitwarden tokens only.
 - A first-time bootstrap or first Dockhand unlock: [`host/README.md`](../../host/README.md).
 - Implementing the reserved `restore-<NODE>` projects or `--restore-prep`.
 - Hawser install and firewall (deferred in `host/README.md`); the lost-card list still names core's Hawser token.
