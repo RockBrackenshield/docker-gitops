@@ -28,7 +28,7 @@ services:
         restart: true
 
   romm-db:
-    image: mariadb:12.3.3-noble@sha256:ae84e923082a85464bdec854d2bf1a49cbe5b688d3ce82980568ffde4495c38c
+    image: mariadb:12.3.4-noble@sha256:67311ed6b0550c66cfa5c49ac9acb34c58e38fa97bec36f36b3218ccf6ea9774
     container_name: romm-db
     restart: unless-stopped
     environment:
@@ -48,7 +48,7 @@ services:
 
   romm-db-backup:
     # Same pinned image/tag as romm-db so mariadb-dump matches the server version exactly.
-    image: mariadb:12.3.3-noble@sha256:ae84e923082a85464bdec854d2bf1a49cbe5b688d3ce82980568ffde4495c38c
+    image: mariadb:12.3.4-noble@sha256:67311ed6b0550c66cfa5c49ac9acb34c58e38fa97bec36f36b3218ccf6ea9774
     container_name: romm-db-backup
     restart: unless-stopped
     environment:
