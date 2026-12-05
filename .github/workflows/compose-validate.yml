@@ -100,3 +100,26 @@ jobs:
             fi
           done
           exit "$fail"
+
+      - name: Reject all-zero image digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(compose/**/compose.yaml)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no compose/**/compose.yaml files found"
+            exit 1
+          fi
+          # Raw compose files, not the rendered config, so a commented-out
+          # placeholder still fails. grep -nE needs no jq, Docker, or network.
+          fail=0
+          for f in "${files[@]}"; do
+            if grep -nE 'sha256:0{64}' "$f"; then
+              echo "::error file=$f::all-zero image digest is a placeholder; replace it before merge"
+              fail=1
+            else
+              echo "OK   $f"
+            fi
+          done
+          exit "$fail"
