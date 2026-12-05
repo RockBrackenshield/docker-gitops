@@ -8,7 +8,7 @@ Use this after a change lands on `main` (a Renovate image bump or a compose edit
 
 Out of scope:
 
-- First boot, the `:3000` lock, `--unlock-dockhand`, and binding stacks to Bitwarden projects: [`host/README.md`](../../host/README.md) (Dockhand `:3000`) and ["Rebuilding a node" step 8](../../infrastructure/README.md#rebuilding-a-node). Reference those; do not repeat them.
+- First boot, the `:3000` lock, `--unlock-dockhand`, and binding stacks to their providers (Tailscale to SOPS, AdGuard to no provider, the rest to their Bitwarden projects): [`host/README.md`](../../host/README.md) (Dockhand `:3000`) and ["Rebuilding a node" step 8](../../infrastructure/README.md#rebuilding-a-node). Reference those; do not repeat them.
 - Resetting Dockhand's data directory (`host/README.md` Rollback) is recovery of Dockhand itself, not rollback of an app stack.
 - Core-stack deploys through Hawser. Hawser is not installed or firewalled by this repo yet (`host/README.md` "Not here yet"). Core steps stay **blocked** until that review exists.
 - Implementing a new Dockhand feature, or changing `renovate.json` / CI.
@@ -91,7 +91,7 @@ Tunnel to `:3000` as in Prerequisites. If the UI is up over the tunnel, Dockhand
 
 ### C2. If you must recreate Dockhand
 Follow `host/README.md` Rollback for Dockhand only: `docker compose -p dockhand down` (no `-v`); for a clean start, move `/srv/homelab/dockhand/data` aside **and** set `DOCKHAND_3000=lock` in `/etc/homelab/firewall.env`, then `sudo homelab-firewall.sh --early`, before the next start. Then redo first-start auth and `--unlock-dockhand` from `host/README.md`.
-Moving the data directory is destructive to Dockhand's own state (users, provider config, stack bindings). It does not roll back AdGuard, Zoraxy or any other app. Re-bind stacks to their Bitwarden projects afterwards ("Rebuilding a node" step 8). After a clean start succeeds, delete the aside copy of the old data directory (it can hold the old provider token) and rotate that token with `bws-token-rotation.md` if the copy was untrusted (lost card or suspected leak).
+Moving the data directory is destructive to Dockhand's own state (users, provider config, stack bindings). It does not roll back AdGuard, Zoraxy or any other app. Re-bind stacks to their providers afterwards ("Rebuilding a node" step 8): Tailscale to SOPS, AdGuard to no provider, the rest to their Bitwarden projects. After a clean start succeeds, delete the aside copy of the old data directory (it can hold the old provider token) and rotate that token with `bws-token-rotation.md` if the copy was untrusted (lost card or suspected leak).
 **Verify:** authentication is on, `--unlock-dockhand` has been run if you started from a lock, the anonymous probe returns 403, and `DOCKHAND_3000` is `allowlist` only after that. The aside copy is gone if you deleted it.
 
 ## Rollback
