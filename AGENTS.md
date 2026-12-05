@@ -78,11 +78,21 @@ Other files:
   (192.0.2.x, 198.51.100.x, 203.0.113.x) or obvious dummies, for variables
   that must be set for `config` to pass. It is never a `.env`, never deployed,
   and never holds real values.
+- "SOPS guard" runs `scripts/check-sops-files.sh --all`. It fails if any
+  `*.sops.env` isn't fully SOPS-encrypted to the `.sops.yaml` recipients,
+  or if any tracked file holds a Tailscale-key- or age-private-key-shaped
+  string. It prints file and line numbers only, never values.
 - "Check images are digest-pinned" renders each file with
   `config --format json` and fails if any service's `image` isn't
   `<ref>@sha256:<64 hex>`. A `build:`-only service fails too.
-- The job fails if any file fails to parse or validate, or has an unpinned
-  image. All files are checked before it fails.
+- "Reject all-zero image digests" greps each raw `compose/**/compose.yaml`
+  (not the rendered config) for `sha256:` followed by 64 zeros, so a
+  commented-out placeholder still fails. The step is a merge gate for an
+  unfinished pin, not a substitute for the digest-pin check.
+- The job fails if any file fails to parse or validate, has an unpinned
+  image, or has an all-zero image digest, or if the SOPS guard fails.
+  The compose, digest-pin, and all-zero steps check every file before
+  they fail.
 - Other unset `${VAR}`s are warnings only: CI never has the real secrets.
 
 It does not pull images, start containers, check host paths, or check that
