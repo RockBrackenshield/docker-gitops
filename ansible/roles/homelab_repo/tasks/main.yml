@@ -1,0 +1,42 @@
+# Clone the public repo at an explicit commit. bootstrap.sh later runs from
+# it as root, so a branch name is refused and the tree is root-owned and not
+# group/world-writable. This role never runs bootstrap.sh.
+- name: Assert an explicit 40-hex commit was given
+  ansible.builtin.assert:
+    that:
+      - homelab_repo_commit is defined
+      - homelab_repo_commit is string
+      - homelab_repo_commit is match('^[0-9a-f]{40}$')
+    fail_msg: "Pass the merge commit: just first-run <host> <40-hex commit>. Branch names are refused."
+    quiet: true
+
+- name: Clone or update the repo at that commit
+  ansible.builtin.git:
+    repo: "{{ homelab_repo_url }}"
+    dest: "{{ homelab_repo_dest }}"
+    version: "{{ homelab_repo_commit }}"
+    update: true
+    force: false
+
+- name: Read the checked-out commit
+  ansible.builtin.command:
+    argv: [git, -C, "{{ homelab_repo_dest }}", rev-parse, HEAD]
+  register: homelab_repo_head
+  changed_when: false
+
+- name: Assert HEAD is the requested commit
+  ansible.builtin.assert:
+    that: homelab_repo_head.stdout | trim == homelab_repo_commit
+    quiet: true
+
+- name: Make the tree root-owned
+  ansible.builtin.file:
+    path: "{{ homelab_repo_dest }}"
+    owner: root
+    group: root
+    recurse: true
+
+- name: Remove group/world write (chmod -R go-w)
+  ansible.builtin.command:
+    argv: [chmod, -R, go-w, "{{ homelab_repo_dest }}"]
+  changed_when: false

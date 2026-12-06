@@ -1,0 +1,17 @@
+# Plain names for values that live in the gitignored, encrypted vault file
+# (group_vars/all/vault.yml; see vault.example.yml next to it). The vault
+# holds identifiers only. Credentials stay in Bitwarden Secrets Manager.
+admin_user: "{{ vault_admin_user }}"
+infra_lan_ip: "{{ vault_infra_lan_ip }}"
+ssh_public_key_file: "{{ vault_ssh_public_key_file }}"
+
+ansible_user: "{{ admin_user }}"
+
+# Public repository cloned onto each node (same URL as host/*/user-data).
+homelab_repo_url: https://github.com/RockBrackenshield/docker-gitops.git
+homelab_repo_dest: /srv/homelab/docker-gitops
+# homelab_repo_commit has no default on purpose: pass the 40-hex merge
+# commit (`just first-run <host> <commit>`); branch names are refused.
+
+homelab_timezone: America/Detroit
+homelab_locale: en_US.UTF-8

@@ -1,0 +1,4 @@
+core_nfs_masked_units:
+  - rpcbind.service
+  - rpcbind.socket
+  - rpc-statd.service

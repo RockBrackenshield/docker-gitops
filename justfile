@@ -34,3 +34,57 @@ stage node mount:
 [confirm]
 _stage-write node mount:
     python3 {{ quote(render_py) }} stage --node {{ quote(node) }} --mount {{ quote(mount) }}
+
+# --- Ansible host prep (ansible/) -------------------------------------------
+# Needs ansible-core >= 2.15 (TODO(rock): record the exact version) and
+# bws 2.1.0 on this workstation. Hosts are the inventory aliases pi-a
+# (infrastructure) and pi-b (core), resolved through ~/.ssh/config.
+# The vault password comes from Bitwarden at run time (scripts/vault-pass.sh
+# prompts for the access token on the terminal). BWS_ACCESS_TOKEN is never
+# exported here; don't export it in your shell either.
+# Order on a fresh node: stage -> ping -> first-run -> set-sudo-password ->
+# finalize -> bootstrap.sh -> nfs-enable (core). After finalize, every
+# recipe that becomes asks for the sudo password (-K).
+
+ansible_dir := justfile_directory() / "ansible"
+ansible_env := "ANSIBLE_VAULT_PASSWORD_FILE=scripts/vault-pass.sh"
+
+[private]
+_host host:
+    @[[ {{ quote(host) }} =~ ^pi-[ab]$ ]] || { echo "host must be pi-a or pi-b" >&2; exit 2; }
+
+# Reach HOST over SSH (verify a re-flashed node's host key out of band first)
+ping host: (_host host)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible {{ quote(host) }} -m ansible.builtin.ping -e ansible_become=false
+
+# Once, right after first boot: site.yml with cloud-init's NOPASSWD still in place (no -K)
+first-run host commit: (_host host)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook site.yml --limit {{ quote(host) }} -e homelab_repo_commit={{ quote(commit) }}
+
+# Day 2, after finalize: base OS, admin user check, SSH hardening (-K)
+base host: (_host host)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/base.yml --limit {{ quote(host) }} --ask-become-pass
+
+# Day 2, after finalize: full re-converge, no finalize (-K)
+site host commit: (_host host)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook site.yml --limit {{ quote(host) }} -e homelab_repo_commit={{ quote(commit) }} --ask-become-pass
+
+# Set the admin user's password yourself (NOPASSWD still works), then prove it with su
+set-sudo-password host: (_host host)
+    ssh -t {{ quote(host) }} 'sudo passwd "$(id -un)"'
+    @echo "Now type that password once more to prove it works (su as yourself):"
+    ssh -t {{ quote(host) }} 'su - "$(id -un)" -c true && echo "password ok"'
+
+# Replace NOPASSWD with password-required sudo. Keep a second SSH session open.
+[confirm]
+finalize host: (_host host)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/finalize.yml --limit {{ quote(host) }} --ask-become-pass
+
+# core only, after bootstrap.sh applied the firewall and wrote the export
+nfs-enable host: (_host host)
+    @[ {{ quote(host) }} = pi-b ] || { echo "nfs-enable is for pi-b (core) only" >&2; exit 2; }
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/nfs-enable.yml --limit {{ quote(host) }} --ask-become-pass
+
+# Local structure and drift checks (touches no node)
+check:
+    bash {{ quote(ansible_dir / "scripts/check.sh") }}

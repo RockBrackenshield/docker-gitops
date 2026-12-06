@@ -1,0 +1,5 @@
+- name: Docker Engine (installed and enabled; nothing else started)
+  hosts: docker_hosts
+  serial: 1
+  roles:
+    - docker_engine

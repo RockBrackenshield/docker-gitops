@@ -1,0 +1,12 @@
+ssh_dropin_path: /etc/ssh/sshd_config.d/10-homelab.conf
+ssh_revert_minutes: 5
+# The eight directives from host/*/user-data, unchanged.
+ssh_directives:
+  passwordauthentication: "no"
+  kbdinteractiveauthentication: "no"
+  permitrootlogin: "no"
+  allowusers: "{{ admin_user }}"
+  authenticationmethods: publickey
+  allowagentforwarding: "no"
+  x11forwarding: "no"
+  allowtcpforwarding: local

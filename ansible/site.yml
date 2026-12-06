@@ -1,0 +1,9 @@
+# Host prep: base, docker, host. Leaves a node where bootstrap.sh preflight
+# passes, with no container, network or compose project started.
+# Not included on purpose: playbooks/finalize.yml (own recipe) and restore.
+- name: Base
+  ansible.builtin.import_playbook: playbooks/base.yml
+- name: Docker Engine
+  ansible.builtin.import_playbook: playbooks/docker.yml
+- name: Host
+  ansible.builtin.import_playbook: playbooks/host.yml

@@ -1,0 +1,106 @@
+# infrastructure only. Same two steps as host/infrastructure/user-data:
+# 1) AdGuard binds :53, so systemd-resolved's stub listener goes off;
+# 2) the node's own lookups use its AdGuard first, then Quad9, with
+#    `options timeout:2 attempts:2`. Quad9's addresses are the repo's
+#    one-off exception to the no-IPs rule (Rock, Nov 24, 2026).
+- name: Assert infra_lan_ip is filled in (never a placeholder)
+  ansible.builtin.assert:
+    that:
+      - infra_lan_ip is string
+      - not infra_lan_ip.startswith('<')
+      - infra_lan_ip is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+    fail_msg: "Set vault_infra_lan_ip in group_vars/all/vault.yml."
+    quiet: true
+  no_log: true
+
+- name: Is systemd-resolved active?
+  ansible.builtin.command: systemctl is-active systemd-resolved
+  register: dns_resolved
+  changed_when: false
+  failed_when: false
+
+- name: Is NetworkManager active?
+  ansible.builtin.command: systemctl is-active NetworkManager
+  register: dns_nm
+  changed_when: false
+  failed_when: false
+
+- name: Assert one of them is active
+  ansible.builtin.assert:
+    that: dns_resolved.stdout | trim == 'active' or dns_nm.stdout | trim == 'active'
+    fail_msg: "Neither systemd-resolved nor NetworkManager is active; DNS fallback NOT configured."
+    quiet: true
+
+- name: systemd-resolved path
+  when: dns_resolved.stdout | trim == 'active'
+  block:
+    - name: Create resolved.conf.d
+      ansible.builtin.file:
+        path: /etc/systemd/resolved.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Turn the stub listener off
+      ansible.builtin.copy:
+        dest: /etc/systemd/resolved.conf.d/10-no-stub.conf
+        content: "[Resolve]\nDNSStubListener=no\n"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart systemd-resolved
+
+    - name: AdGuard first, then Quad9
+      ansible.builtin.copy:
+        dest: /etc/systemd/resolved.conf.d/20-homelab-dns.conf
+        content: "[Resolve]\nDNS={{ infra_lan_ip }} 9.9.9.9 149.112.112.112\n"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart systemd-resolved
+
+    - name: Static resolv.conf with short timeouts
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf.homelab
+        content: |
+          nameserver {{ infra_lan_ip }}
+          nameserver 9.9.9.9
+          nameserver 149.112.112.112
+          options timeout:2 attempts:2
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Point /etc/resolv.conf at it
+      ansible.builtin.file:
+        src: /etc/resolv.conf.homelab
+        dest: /etc/resolv.conf
+        state: link
+        force: true
+      notify: Restart systemd-resolved
+
+- name: NetworkManager path
+  when: dns_resolved.stdout | trim != 'active' and dns_nm.stdout | trim == 'active'
+  block:
+    - name: Create NetworkManager conf.d
+      ansible.builtin.file:
+        path: /etc/NetworkManager/conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Global DNS, AdGuard first, then Quad9
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/20-homelab-dns.conf
+        content: |
+          [global-dns]
+          options=timeout:2,attempts:2
+
+          [global-dns-domain-*]
+          servers={{ infra_lan_ip }},9.9.9.9,149.112.112.112
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload NetworkManager

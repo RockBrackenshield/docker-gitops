@@ -1,0 +1,40 @@
+# cloud-init created the admin user. This role only checks it; it creates
+# nothing with a password and does not touch sudo (sudo_finalize does).
+- name: Read the admin user's account entry
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ admin_user }}"
+  no_log: true
+
+- name: Read the admin user's groups
+  ansible.builtin.command: id -nG {{ admin_user | quote }}
+  register: users_groups
+  changed_when: false
+  no_log: true
+
+- name: Assert the admin user is the connecting user, in sudo and adm, with a login shell
+  ansible.builtin.assert:
+    that:
+      - ansible_user == admin_user
+      - "'sudo' in users_groups.stdout.split()"
+      - "'adm' in users_groups.stdout.split()"
+      - ansible_facts['getent_passwd'][admin_user][5] in ['/bin/bash', '/usr/bin/bash']
+    fail_msg: "Admin user check failed (connecting user, groups or shell)."
+    quiet: true
+  no_log: true
+
+- name: Read the admin user's authorized keys
+  ansible.builtin.slurp:
+    src: "{{ ansible_facts['getent_passwd'][admin_user][4] }}/.ssh/authorized_keys"
+  register: users_authorized_keys
+  no_log: true
+
+- name: Assert the control node's public key is authorized (SSH lockout guard)
+  ansible.builtin.assert:
+    that:
+      - not ssh_public_key_file.startswith('<')
+      - (lookup('ansible.builtin.file', ssh_public_key_file | expanduser).split()[1])
+        in (users_authorized_keys.content | b64decode)
+    fail_msg: "The key in ssh_public_key_file is not in the admin user's authorized_keys."
+    quiet: true
+  no_log: true

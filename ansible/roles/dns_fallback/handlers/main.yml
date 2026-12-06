@@ -1,0 +1,8 @@
+- name: Restart systemd-resolved
+  ansible.builtin.systemd_service:
+    name: systemd-resolved
+    state: restarted
+
+- name: Reload NetworkManager
+  ansible.builtin.command: nmcli general reload
+  changed_when: true

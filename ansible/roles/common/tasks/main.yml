@@ -1,0 +1,83 @@
+- name: Assert Debian trixie on arm64
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Debian'
+      - ansible_facts['distribution_release'] == 'trixie'
+      - ansible_facts['architecture'] == 'aarch64'
+    fail_msg: "Expected Raspberry Pi OS Lite 64-bit (Debian trixie, aarch64)."
+    quiet: true
+
+- name: Assert the short hostname matches the node role (bootstrap.sh preflight needs it)
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['hostname'] == expected_hostname
+      - expected_hostname == node_role
+    fail_msg: "hostname -s does not match this inventory alias's node role."
+    quiet: true
+
+- name: Assert no identifier is still a placeholder
+  ansible.builtin.assert:
+    that:
+      - admin_user is string
+      - admin_user | length > 0
+      - not admin_user.startswith('<')
+    fail_msg: "Fill in group_vars/all/vault.yml (see vault.example.yml)."
+    quiet: true
+  no_log: true
+
+- name: Update the apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Dist-upgrade (only when apt_dist_upgrade is true)
+  ansible.builtin.apt:
+    upgrade: dist
+  when: apt_dist_upgrade | bool
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: "{{ common_packages }}"
+    state: present
+
+- name: Read the timezone
+  ansible.builtin.command: timedatectl show -p Timezone --value
+  register: common_tz
+  changed_when: false
+
+- name: Set the timezone
+  ansible.builtin.command: timedatectl set-timezone {{ homelab_timezone }}
+  when: common_tz.stdout | trim != homelab_timezone
+  changed_when: true
+
+- name: Enable the locale in /etc/locale.gen
+  ansible.builtin.lineinfile:
+    path: /etc/locale.gen
+    regexp: '^#?\s*{{ homelab_locale | regex_escape }}\s+UTF-8'
+    line: "{{ homelab_locale }} UTF-8"
+  register: common_locale_gen
+
+- name: Generate locales
+  ansible.builtin.command: locale-gen
+  when: common_locale_gen is changed
+  changed_when: true
+
+- name: Set the default locale
+  ansible.builtin.copy:
+    dest: /etc/default/locale
+    content: "LANG={{ homelab_locale }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check whether unattended-upgrades is enabled
+  ansible.builtin.command: systemctl is-enabled unattended-upgrades.service
+  register: common_uu
+  changed_when: false
+  failed_when: false
+
+- name: Assert unattended-upgrades is not enabled (host-os-updates.md A3)
+  ansible.builtin.assert:
+    that: common_uu.stdout | trim not in ['enabled', 'enabled-runtime']
+    fail_msg: "unattended-upgrades is enabled; host updates are manual (docs/runbooks/host-os-updates.md)."
+    quiet: true

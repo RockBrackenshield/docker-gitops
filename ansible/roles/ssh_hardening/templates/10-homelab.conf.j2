@@ -1,0 +1,10 @@
+# Managed by ansible/roles/ssh_hardening (same directives as host/*/user-data).
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers {{ admin_user }}
+AuthenticationMethods publickey
+AllowAgentForwarding no
+X11Forwarding no
+# Local forwarding stays on for `ssh -L` to Dockhand, Zoraxy and Backrest.
+AllowTcpForwarding local

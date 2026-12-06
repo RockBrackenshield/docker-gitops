@@ -1,0 +1,7 @@
+firewall_env: /etc/homelab/firewall.env
+firewall_script_src: "{{ homelab_repo_dest }}/host/firewall/homelab-firewall.sh"
+firewall_script_dest: /usr/local/sbin/homelab-firewall.sh
+firewall_units:
+  - homelab-firewall-early.service
+  - homelab-firewall-docker.service
+  - homelab-firewall-alert.service

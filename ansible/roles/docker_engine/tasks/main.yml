@@ -1,0 +1,123 @@
+# Installs the engine only. No network, container or compose project is
+# created here or anywhere in ansible/ (`just check` enforces it).
+- name: Assert exact Docker package versions are filled in (N7)
+  ansible.builtin.assert:
+    that:
+      - docker_engine_versions[item] is defined
+      - docker_engine_versions[item] is string
+      - not docker_engine_versions[item].startswith('TODO')
+      - docker_engine_versions[item] | length > 0
+    fail_msg: "Set docker_engine_versions['{{ item }}'] in group_vars/docker_hosts.yml (still TODO)."
+    quiet: true
+  loop: "{{ docker_packages }}"
+
+- name: Assert arm64
+  ansible.builtin.assert:
+    that: ansible_facts['architecture'] == 'aarch64'
+    quiet: true
+
+- name: Create /etc/docker
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write daemon.json before the engine exists (same as host/*/user-data)
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create /etc/apt/keyrings
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check for the trusted Docker key
+  ansible.builtin.stat:
+    path: /etc/apt/keyrings/docker.asc
+  register: docker_key
+
+- name: Fetch, check and trust Docker's apt key
+  when: not docker_key.stat.exists or docker_key.stat.size == 0
+  block:
+    - name: Make a scratch directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: docker_tmp
+
+    - name: Download Docker's apt key
+      ansible.builtin.get_url:
+        url: "{{ docker_apt_key_url }}"
+        dest: "{{ docker_tmp.path }}/docker.asc"
+        mode: "0644"
+
+    - name: Read the key's fingerprints
+      ansible.builtin.command:
+        argv: [gpg, --show-keys, --with-colons, "{{ docker_tmp.path }}/docker.asc"]
+      environment:
+        GNUPGHOME: "{{ docker_tmp.path }}"
+      register: docker_key_colons
+      changed_when: false
+
+    - name: Assert exactly one key with the expected fingerprint
+      ansible.builtin.assert:
+        that:
+          - docker_key_colons.stdout_lines | select('match', '^pub:') | list | length == 1
+          - (docker_key_colons.stdout_lines | select('match', '^fpr:') | first).split(':')[9]
+            == docker_apt_key_fingerprint
+        fail_msg: "Docker apt key fingerprint mismatch; not trusting it."
+        quiet: true
+
+    - name: Trust the key
+      ansible.builtin.copy:
+        src: "{{ docker_tmp.path }}/docker.asc"
+        dest: /etc/apt/keyrings/docker.asc
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+  always:
+    - name: Remove the scratch directory
+      ansible.builtin.file:
+        path: "{{ docker_tmp.path }}"
+        state: absent
+      when: docker_tmp.path is defined
+
+- name: Add Docker's deb822 source (arm64, this Debian suite)
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: ["{{ docker_apt_repo_url }}"]
+    suites: ["{{ ansible_facts['distribution_release'] }}"]
+    components: [stable]
+    architectures: [arm64]
+    signed_by: /etc/apt/keyrings/docker.asc
+  register: docker_repo
+
+- name: Refresh apt after adding the source
+  ansible.builtin.apt:
+    update_cache: true
+  when: docker_repo is changed
+
+- name: Install the pinned Docker packages
+  ansible.builtin.apt:
+    name: "{{ docker_packages | zip(docker_packages | map('extract', docker_engine_versions)) | map('join', '=') | list }}"
+    state: present
+    allow_downgrade: false
+
+# Starting dockerd on install is accepted parity with host/*/user-data
+# (Malis N8): no containers exist yet, and bootstrap.sh preflight needs it.
+- name: Enable Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started

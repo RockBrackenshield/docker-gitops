@@ -1,0 +1,6 @@
+# Run only through `just finalize HOST`, after `just set-sudo-password HOST`.
+- name: Password-required sudo
+  hosts: docker_hosts
+  serial: 1
+  roles:
+    - sudo_finalize

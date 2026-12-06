@@ -1,0 +1,2 @@
+# pi-b is the core node. Its address comes from ~/.ssh/config.
+expected_hostname: core

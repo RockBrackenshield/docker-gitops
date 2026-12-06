@@ -1,0 +1,15 @@
+# EXAMPLE ONLY: the shape of the real vault file. Placeholders, no values.
+#
+#   cp vault.example.yml vault.yml   # in this directory
+#   edit vault.yml, then: ansible-vault encrypt vault.yml
+#
+# vault.yml is gitignored and must never be committed, encrypted or not.
+# Ansible loads this example too (it sorts first); the real vault.yml
+# overrides it, and every role refuses a value that still starts with "<".
+# Identifiers only. Never put a password, token or key here.
+vault_admin_user: "<admin-user>"
+vault_infra_lan_ip: "<infra-lan-ip>"
+vault_ssh_public_key_file: "<path-to-public-key>"
+# Used by the restore playbook (commit 3, pending Rock's backend answer).
+vault_restic_repository_infrastructure: "<restic-repository>"
+vault_restic_repository_core: "<restic-repository>"

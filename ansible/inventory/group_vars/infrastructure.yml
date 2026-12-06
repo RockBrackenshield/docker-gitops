@@ -1,0 +1,13 @@
+node_role: infrastructure
+# host/infrastructure/user-data. /srv/homelab/ntfy is left to bootstrap.sh
+# (it is owned by the ntfy system user, whose IDs live in Bitwarden).
+host_dirs_node:
+  - /srv/homelab/adguard/adguard-conf
+  - /srv/homelab/adguard/adguard-work
+  - /srv/homelab/tailscale/state
+  - /srv/homelab/zoraxy/config
+  - /srv/homelab/zoraxy/plugin
+  - /srv/homelab/dockhand
+# Root-only: Dockhand's encryption key and the SOPS age identity.
+host_dirs_root_only:
+  - /srv/homelab/dockhand/data

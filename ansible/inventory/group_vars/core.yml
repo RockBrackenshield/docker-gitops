@@ -1,0 +1,22 @@
+node_role: core
+# host/core/user-data. Paperless ownership is left to bootstrap.sh (its IDs
+# live in Bitwarden); these are created root-owned 0755 as user-data does.
+host_dirs_node:
+  - /srv/homelab/romm/resources
+  - /srv/homelab/romm/redis-data
+  - /srv/homelab/romm/library
+  - /srv/homelab/romm/assets
+  - /srv/homelab/romm/config
+  - /srv/homelab/shelfmark/books
+  - /srv/homelab/shelfmark/config
+  - /srv/romm/db
+  - /srv/romm/dump
+  - /srv/homelab/paperless/data
+  - /srv/homelab/paperless/media
+  - /srv/homelab/paperless/export
+  - /srv/homelab/paperless/dump
+  - /srv/homelab/paperless/consume/smb
+  - /srv/homelab/paperless/consume/nfs
+  - /srv/paperless/db
+  - /srv/paperless/broker
+host_dirs_root_only: []
