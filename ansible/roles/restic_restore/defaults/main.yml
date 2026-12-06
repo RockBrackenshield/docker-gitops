@@ -9,3 +9,5 @@ restic_restore_space_margin_mb: 512
 restic_restore_bin: /usr/bin/restic
 # The wrapper is copied here for the run and removed afterwards.
 restic_restore_wrapper: /usr/local/sbin/homelab-restic-stdin
+# Copied for one restore run and removed afterwards, like the wrapper.
+restic_restore_ancestor_check: /usr/local/sbin/homelab-restic-ancestors

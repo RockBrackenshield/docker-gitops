@@ -57,7 +57,7 @@
       # reach restic. Ansible's match test is Python re.match (ansible-core
       # 2.15.0 plugins/test/core.py); regex_search is re.search (plugins/filter/
       # core.py). Both accept the lookahead.
-      - restic_restore_paths | reject('match', '^/srv(/(?!\.\.?(/|$))[A-Za-z0-9._-]+)+$') | list | length == 0
+      - restic_restore_paths | reject('match', '^/srv(/(?!\.\.?(/|$))[A-Za-z0-9._-]+)+\Z') | list | length == 0
       - restic_hard_excludes | length > 0
     fail_msg: >-
       restic_restore preconditions failed. restic_apt_version must be set from
@@ -127,6 +127,14 @@
         group: root
         mode: "0755"
 
+    - name: Install the ancestor-symlink check (constant file; holds no secret)
+      ansible.builtin.copy:
+        src: check-ancestors.sh
+        dest: "{{ restic_restore_ancestor_check }}"
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: List snapshots
       ansible.builtin.include_tasks: list.yml
       when: restic_restore_mode == 'list'
@@ -135,7 +143,10 @@
       ansible.builtin.include_tasks: restore.yml
       when: restic_restore_mode in ['dry-run', 'restore']
   always:
-    - name: Remove the stdin wrapper
+    - name: Remove the stdin wrapper and the ancestor-symlink check
       ansible.builtin.file:
-        path: "{{ restic_restore_wrapper }}"
+        path: "{{ item }}"
         state: absent
+      loop:
+        - "{{ restic_restore_wrapper }}"
+        - "{{ restic_restore_ancestor_check }}"

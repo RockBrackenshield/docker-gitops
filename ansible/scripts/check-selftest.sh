@@ -306,14 +306,14 @@ reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
   ansible.builtin.debug:
     var: hostvars
 EOF
-expect_fail "N1 debug var hostvars" "hostvars in debug"
+expect_fail "N1 debug var hostvars" "hostvars in a templated string"
 
 reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
 - name: Print hostvars in a message
   ansible.builtin.debug:
     msg: "{{ hostvars[inventory_hostname] }}"
 EOF
-expect_fail "N1 debug msg hostvars" "hostvars in debug"
+expect_fail "N1 debug msg hostvars" "hostvars in a templated string"
 
 reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
 - name: Assert using hostvars
@@ -355,6 +355,98 @@ reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
   failed_when: restic_restore_list.stdin is defined
 EOF
 expect_fail "N1 secret register field in failed_when" "other than .rc/.stdout/.stderr"
+
+
+# Hostvars in copy content (was only checked in debug/msg/that/fail_msg).
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Copy hostvars
+  ansible.builtin.copy:
+    dest: /tmp/x
+    content: "{{ hostvars[inventory_hostname] }}"
+    mode: "0600"
+EOF
+expect_fail "hostvars in copy content" "hostvars in a templated string"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Dump vars
+  ansible.builtin.debug:
+    msg: "{{ vars | to_json }}"
+EOF
+expect_fail "bare vars to_json in debug" "bare vars is banned in Jinja"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Vars in a message
+  ansible.builtin.fail:
+    msg: "{{ vars['restic_restore_mode'] }}"
+EOF
+expect_fail "bare vars in a fail msg" "bare vars is banned in Jinja"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: query pipe
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ query('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  no_log: true
+  changed_when: false
+EOF
+expect_fail "query pipe outside the three stdin tasks" "lookup('pipe' is only allowed in the three restore stdin tasks"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: q pipe
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ q('pipe', 'x/bws-get.sh A') }}"
+  no_log: true
+  changed_when: false
+EOF
+expect_fail "q pipe outside the three stdin tasks" "lookup('pipe' is only allowed in the three restore stdin tasks"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: env lookup not allowlisted
+  ansible.builtin.debug:
+    msg: "{{ lookup('env', 'HOME') }}"
+EOF
+expect_fail "lookup env other than ANSIBLE_DEBUG" "lookup('env' is only allowed for the literal ANSIBLE_DEBUG"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: file lookup not allowlisted
+  ansible.builtin.debug:
+    msg: "{{ lookup('file', '/etc/hostname') }}"
+EOF
+expect_fail "lookup file not allowlisted" "lookup('file' is only allowed for the public-key and earlier-dropins.sh uses"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: password lookup
+  ansible.builtin.debug:
+    msg: "{{ lookup('password', '/tmp/pw') }}"
+EOF
+expect_fail "lookup password is banned" "lookup('password' is not allowed"
+
+# B1 structure reverts: pattern, filter file, raw loops.
+reset; python3 - "$work" <<'EOF'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/main.yml")
+t = p.read_text()
+t2, n = re.subn(r"\+\\Z'\)", "+$')", t, count=1)
+if n != 1:
+    raise SystemExit("failed to revert path pattern: %s" % n)
+p.write_text(t2)
+EOF
+expect_fail "B1 revert path pattern to dollar" "path pattern must end with"
+
+reset; rm -f "$work/ansible/roles/restic_restore/filter_plugins/clean_path.py"
+expect_fail "B1 delete filter file" "filter file is missing"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+t2 = t.replace("restic_restore_paths_clean", "restic_restore_paths")
+if t2 == t:
+    raise SystemExit("failed to revert cleaned loops")
+p.write_text(t2)
+EOF
+expect_fail "B1 raw loops instead of cleaned lists" "cleaned list is required"
 
 reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
 out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {

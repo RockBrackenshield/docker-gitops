@@ -28,7 +28,15 @@ Rules (Malis M3, F1, R2, re-review 3 and the commit 3 gate):
   S3  only .rc, .stdout, .stdout_lines, .stderr and .stderr_lines of a
       secret register may be referenced, in any module or keyword.
       set_fact may not be sourced from a secret register at all. hostvars
-      is banned in msg, that, fail_msg and debug.
+      and bare vars are banned in any templated string (including copy
+      content and vars | to_json).
+  S2  lookup/query/q of pipe is allowed only in the three restore stdin
+      tasks. env is allowed only for the literal ANSIBLE_DEBUG; file is
+      allowed only for the existing public-key and earlier-dropins.sh
+      uses; password is never allowed.
+  B1  the path pattern in restic_restore must end with \\Z, the
+      clean_path filter file must exist, and loops/--include must use
+      the cleaned lists.
 """
 import configparser
 import pathlib
@@ -97,7 +105,17 @@ def strings(node):
 # Fold quotes and Jinja concatenation so 'bws-' ~ 'get.sh' still reads as bws-get.sh.
 HELPER_FOLD_RE = re.compile(r"[\s'\"`~+,|\[\]()]+")
 HELPER_NAME_RE = re.compile(r"bws-get(?:[.]sh)?|vault-pass(?:[.]sh)?")
-PIPE_LOOKUP_RE = re.compile(r"lookup\(\s*(['\"])(?:ansible[.]builtin[.])?pipe\1", re.I)
+LOOKUP_RE = re.compile(
+    r"(?:lookup|query|(?<![A-Za-z0-9_])q)"
+    r"\(\s*(['\"])(?:ansible[.](?:builtin|legacy)[.])?([A-Za-z0-9_]+)\1",
+    re.I,
+)
+SECRET_LOOKUP_PLUGINS = frozenset({"pipe", "env", "file", "password"})
+HOSTVARS_RE = re.compile(r"(?<![A-Za-z0-9_])hostvars(?![A-Za-z0-9_])")
+BARE_VARS_RE = re.compile(r"(?<![A-Za-z0-9_])vars(?![A-Za-z0-9_])")
+RAW_PATH_LIST_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(restic_restore_paths|restic_hard_excludes)(?![A-Za-z0-9_])"
+)
 ALLOWED_PIPE_REGISTERS = frozenset({
     "restic_restore_list", "restic_restore_stats", "restic_restore_run",
 })
@@ -120,8 +138,31 @@ def helper_hits(s):
     return HELPER_NAME_RE.findall(folded(s))
 
 
+def lookup_hits(s):
+    """Yield (plugin, match) for lookup/query/q of a secret-capable plugin."""
+    if not s:
+        return
+    for m in LOOKUP_RE.finditer(s):
+        plugin = m.group(2).lower()
+        if plugin in SECRET_LOOKUP_PLUGINS:
+            yield plugin, m
+
+
 def has_pipe_lookup(s):
-    return bool(PIPE_LOOKUP_RE.search(s))
+    return any(plugin == "pipe" for plugin, _ in lookup_hits(s))
+
+
+def has_hostvars(s):
+    return bool(s) and bool(HOSTVARS_RE.search(s))
+
+
+def has_bare_vars_in_jinja(s):
+    if not s:
+        return False
+    for a, b in JINJA_RE.findall(s):
+        if BARE_VARS_RE.search(a or b or ""):
+            return True
+    return False
 
 
 def forbidden_reg_refs(s, name):
@@ -398,6 +439,30 @@ if set(pipe_sites) != ALLOWED_PIPE_REGISTERS:
         "restic_restore_stats, restic_restore_run) must each contain a lookup('pipe'; "
         "found registers %s" % sorted(set(pipe_sites)))
 
+# S2: env, file and password through lookup/query/q.
+# env is allowed only for the literal ANSIBLE_DEBUG; file only for the
+# existing public-key and earlier-dropins.sh uses; password is never allowed.
+for pth, ds in docs.items():
+    for d in ds:
+        for s in strings(d):
+            for plugin, m in lookup_hits(s):
+                rest = s[m.end():]
+                if plugin == "pipe":
+                    continue  # already handled above
+                if plugin == "env":
+                    if not re.match(r"\s*,\s*(['\"])ANSIBLE_DEBUG\1", rest):
+                        err(pth, "lookup('env' is only allowed for the literal ANSIBLE_DEBUG")
+                elif plugin == "file":
+                    ok_file = (
+                        re.match(r"\s*,\s*(['\"])earlier-dropins\.sh\1", rest)
+                        or re.match(r"\s*,\s*ssh_public_key_file\b", rest)
+                    )
+                    if not ok_file:
+                        err(pth, "lookup('file' is only allowed for the public-key and earlier-dropins.sh uses")
+                elif plugin == "password":
+                    err(pth, "lookup('password' is not allowed")
+
+
 # S3: only the five allowed fields of a secret register, in any module.
 # set_fact may not be sourced from a secret register at all.
 for where, ts in all_task_groups:
@@ -411,14 +476,6 @@ for where, ts in all_task_groups:
             for name in secret_regs:
                 if re.search(r"\b%s\b" % re.escape(name), blob):
                     err(loc, "set_fact is sourced from secret register %s" % name)
-        if mod and short(mod) == "debug":
-            for s in list(strings(args.get("var"))) + list(strings(args.get("msg"))) + list(strings(args.get("that"))):
-                if re.search(r"\bhostvars\b", s):
-                    err(loc, "hostvars in debug")
-        for key in ("msg", "that", "fail_msg"):
-            for s in list(strings(args.get(key))) + list(strings(t.get(key))):
-                if re.search(r"\bhostvars\b", s):
-                    err(loc, "hostvars in %s" % key)
         # Any mention of a secret register outside the allowed fields.
         # Skip the secret task's own `register:` key (it is a name, not a use).
         use = dict(t)
@@ -432,6 +489,71 @@ for where, ts in all_task_groups:
                     err(loc, "debug var prints the whole register %s" % name)
                 else:
                     err(loc, "uses %s other than .rc/.stdout/.stderr" % name)
+
+# S3: hostvars in any YAML string; bare vars only inside Jinja ({{ }} / {% %}).
+# YAML keys such as vars: / host_vars / group_vars are not scanned as strings.
+for pth, ds in docs.items():
+    for d in ds:
+        for s in strings(d):
+            if has_hostvars(s):
+                err(pth, "hostvars in a templated string")
+            if has_bare_vars_in_jinja(s):
+                err(pth, "bare vars is banned in Jinja")
+
+# B1: path pattern, filter file, cleaned lists, ancestor check.
+role_root = ROOT / "roles" / "restic_restore"
+filt = role_root / "filter_plugins" / "clean_path.py"
+anc = role_root / "files" / "check-ancestors.sh"
+main_yml = role_root / "tasks" / "main.yml"
+restore_yml = role_root / "tasks" / "restore.yml"
+if not filt.is_file():
+    err("restic_restore", "filter file is missing")
+elif "def restic_restore_clean_path" not in filt.read_text():
+    err("restic_restore", "filter file does not define restic_restore_clean_path")
+if not anc.is_file():
+    err("restic_restore", "ancestor check script is missing")
+main_text = main_yml.read_text() if main_yml.is_file() else ""
+restore_text = restore_yml.read_text() if restore_yml.is_file() else ""
+pm = re.search(r"reject\('match', '(\^/srv[^']+)'\)", main_text)
+if not pm:
+    err("restic_restore", "path pattern is missing")
+elif not pm.group(1).endswith("\\Z"):
+    err("restic_restore", "path pattern must end with \\Z")
+if "map('restic_restore_clean_path')" not in main_text:
+    err("restic_restore", "set_fact must map paths through restic_restore_clean_path")
+if "src: check-ancestors.sh" not in main_text or "restic_restore_ancestor_check" not in main_text:
+    err("restic_restore", "ancestor check must be copied and removed like the wrapper")
+if "restic_restore_ancestor_check" not in restore_text:
+    err("restic_restore", "restore must run the ancestor check on each cleaned path")
+
+
+def raw_path_allowed(s):
+    if "reject('match'" in s:
+        return True
+    if "map('restic_restore_clean_path')" in s:
+        return True
+    if re.search(r"(restic_restore_paths|restic_hard_excludes)\s*\|\s*length", s):
+        return True
+    return False
+
+
+def walk_raw_paths(obj, in_fail, where):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            walk_raw_paths(v, in_fail or k == "fail_msg", where)
+    elif isinstance(obj, list):
+        for x in obj:
+            walk_raw_paths(x, in_fail, where)
+    elif isinstance(obj, str):
+        if RAW_PATH_LIST_RE.search(obj) and not raw_path_allowed(obj) and not in_fail:
+            err(where, "cleaned list is required")
+
+
+for pth, ds in docs.items():
+    if "restic_restore" not in pth.as_posix():
+        continue
+    for d in ds:
+        walk_raw_paths(d, False, pth)
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

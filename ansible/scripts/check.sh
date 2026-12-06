@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # check.sh: local structure and drift checks for ansible/ (`just check`).
-# Bash and grep, plus check_structure.py (python3 and PyYAML). Runs on the
-# workstation or in review. Touches no node. Without PyYAML the structure
-# check fails, so this script fails closed instead of skipping it.
+# Bash and grep, plus check_structure.py (python3 and PyYAML) and the stdlib
+# path tests in ansible/tests/test_restore_paths.py. Runs on the workstation
+# or in review. Touches no node. Without PyYAML the structure check fails, so
+# this script fails closed instead of skipping it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."   # repo root
 fail=0
@@ -85,6 +86,9 @@ hits=$(grep -nE 'ansible_(become_method|connection|pipelining|ssh_pipelining)' j
 
 # 10. Play and secret-handling structure (needs PyYAML; see the header).
 python3 "$(dirname "$0")/check_structure.py" || bad "structure check failed (see above; PyYAML is required)"
+
+# 11. B1 regression: path pattern, Clean, bypasses, default paths (stdlib only).
+python3 ansible/tests/test_restore_paths.py || bad "restore path tests failed"
 
 if [ "$fail" -ne 0 ]; then echo "check: FAILED" >&2; exit 1; fi
 echo "check: ok"

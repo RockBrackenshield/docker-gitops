@@ -1,26 +1,36 @@
 # Dry-run and real restore. Same stdin contract as list.yml.
 
-- name: Stat each restore target (refuse a symlink)
-  ansible.builtin.stat:
-    path: "{{ item }}"
+- name: Check each restore target and every ancestor under /srv for a symlink
+  # Prints only ok, symlink or undetermined (no paths). Fails closed if the
+  # check cannot tell. A missing leaf is allowed; a dangling or live symlink
+  # at the target or on any ancestor under /srv is not.
+  ansible.builtin.command:
+    argv: ["{{ restic_restore_ancestor_check }}", "{{ item }}"]
   loop: "{{ restic_restore_paths_clean }}"
-  register: restic_restore_target_stat
+  register: restic_restore_target_anc
+  changed_when: false
+  failed_when: false
   when: restic_restore_mode == 'restore'
 
-- name: Assert no restore target is a symlink
+- name: Assert no restore target has a symlinked ancestor under /srv
   ansible.builtin.assert:
-    that: not item.stat.exists or not item.stat.islnk
-    fail_msg: "{{ item.item }} is a symlink; refuse to restore through it. Point restic_restore_paths at the real directory."
+    that:
+      - item.rc == 0
+      - item.stdout | trim == 'ok'
+    fail_msg: >-
+      A restore target has a symlink at the path or on an ancestor under /srv,
+      or the check could not be completed (fail closed). Point restic_restore_paths
+      at real directories.
     quiet: true
-  loop: "{{ restic_restore_target_stat.results }}"
+  loop: "{{ restic_restore_target_anc.results }}"
   loop_control:
     label: "{{ item.item }}"
   when: restic_restore_mode == 'restore'
 
 - name: Count non-directory entries already in each target
-  # Prints a number only, so no file names reach the output. -H: if a
-  # descendant is a symlink, do not follow it; the target itself was
-  # already refused if it was a symlink.
+  # Prints a number only, so no file names reach the output. -H: do not
+  # follow a symlink descendant; the target and ancestors were already
+  # refused if any of them is a symlink.
   ansible.builtin.command:
     argv: [/bin/sh, -c, 'find -H "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null | wc -l', sh, "{{ item }}"]
   loop: "{{ restic_restore_paths_clean }}"
