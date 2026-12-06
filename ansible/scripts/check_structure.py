@@ -20,9 +20,15 @@ Rules (Malis M3, F1, R2, re-review 3 and the commit 3 gate):
       ini_file value, and `environment:` never carries a secret-named
       key or value (Ansible prepends environment to the remote command
       line as VAR=value; see README).
-  S2  the bws helper may be called only inside `stdin:` of an
-      ansible.builtin.command task that has `no_log: true`.
-  S3  a register name from such a task is never printed whole by debug.
+  S2  the bws helper (and vault-pass.sh) may be called only inside `stdin:`
+      of an ansible.builtin.command task that has `no_log: true`. The name
+      is matched after folding quotes and concatenation, so a split
+      'bws-' ~ 'get.sh' is still caught. lookup('pipe' is allowed only in
+      the three restore stdin tasks (restic_restore_list/_stats/_run).
+  S3  only .rc, .stdout, .stdout_lines, .stderr and .stderr_lines of a
+      secret register may be referenced, in any module or keyword.
+      set_fact may not be sourced from a secret register at all. hostvars
+      is banned in msg, that, fail_msg and debug.
 """
 import configparser
 import pathlib
@@ -86,6 +92,46 @@ def strings(node):
     elif isinstance(node, list):
         for v in node:
             yield from strings(v)
+
+
+# Fold quotes and Jinja concatenation so 'bws-' ~ 'get.sh' still reads as bws-get.sh.
+HELPER_FOLD_RE = re.compile(r"[\s'\"`~+,|\[\]()]+")
+HELPER_NAME_RE = re.compile(r"bws-get(?:[.]sh)?|vault-pass(?:[.]sh)?")
+PIPE_LOOKUP_RE = re.compile(r"lookup\(\s*(['\"])(?:ansible[.]builtin[.])?pipe\1", re.I)
+ALLOWED_PIPE_REGISTERS = frozenset({
+    "restic_restore_list", "restic_restore_stats", "restic_restore_run",
+})
+ALLOWED_REG_AFTER = re.compile(
+    r"^\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
+    r"|^\['(?:rc|stdout|stdout_lines|stderr|stderr_lines)'\]"
+    r'|^\[\"(?:rc|stdout|stdout_lines|stderr|stderr_lines)\"\]'
+)
+
+
+def folded(s):
+    return HELPER_FOLD_RE.sub("", s.lower())
+
+
+def has_helper_name(s):
+    return bool(HELPER_NAME_RE.search(folded(s)))
+
+
+def helper_hits(s):
+    return HELPER_NAME_RE.findall(folded(s))
+
+
+def has_pipe_lookup(s):
+    return bool(PIPE_LOOKUP_RE.search(s))
+
+
+def forbidden_reg_refs(s, name):
+    """Mentions of a secret register other than the five allowed fields."""
+    out = []
+    pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+    for m in pat.finditer(s):
+        if not ALLOWED_REG_AFTER.match(s[m.end():]):
+            out.append(m.group(0) + s[m.end():m.end() + 24])
+    return out
 
 
 def iter_tasks(items):
@@ -264,10 +310,10 @@ for where, ts in all_task_groups:
             for s in strings(t.get("vars")):
                 if SECRET_RE.search(s):
                     err("%s: task %r" % (where, tname), "secret-named value passed to a template")
-        # S2
-        hits = [s for s in strings(t) if "bws-get" in s]
+        # S2: helper name (folded) only in stdin of a no_log command.
+        hits = [s for s in strings(t) if has_helper_name(s)]
         if hits:
-            stdin_hits = [s for s in strings(args.get("stdin")) if "bws-get" in s]
+            stdin_hits = [s for s in strings(args.get("stdin")) if has_helper_name(s)]
             only_stdin = len(stdin_hits) == len(hits)
             if not (mod and short(mod) == "command" and only_stdin and t.get("no_log") is True):
                 err("%s: task %r" % (where, tname),
@@ -296,9 +342,9 @@ for p in sorted(ROOT.rglob("*.j2")):
         if SECRET_RE.search(m.group(0)):
             err(p, "secret-named variable in a template")
 
-# S2: the helper nowhere outside a valid stdin.
+# S2: the helper nowhere outside a valid stdin (same folded name match).
 for p, ds in docs.items():
-    total = sum(1 for d in ds for s in strings(d) if "bws-get" in s)
+    total = sum(1 for d in ds for s in strings(d) if has_helper_name(s))
     ok = 0
     for where, n in valid_bws.items():
         if str(where) == str(p) or str(p).startswith(str(where) + "/"):
@@ -306,19 +352,86 @@ for p, ds in docs.items():
     if total > ok:
         err(p, "the bws helper is referenced outside a valid stdin: of a no_log command task")
 
-# S3: debug never prints a secret task's register whole.
+# S2: lookup('pipe' only in the three restore stdin tasks; never vault-pass.sh.
+pipe_sites = []
 for where, ts in all_task_groups:
     for t in ts:
+        tname = t.get("name", "<unnamed>")
         mod = module_of(t)
-        if not (mod and short(mod) == "debug"):
+        args = module_args(t, mod) if mod else {}
+        task_pipe = [s for s in strings(t) if has_pipe_lookup(s)]
+        if not task_pipe:
             continue
-        args = module_args(t, mod)
-        for name in secret_regs:
-            if args.get("var") == name:
-                err("%s: task %r" % (where, t.get("name")), "debug var prints the whole register %s" % name)
-            for s in strings(args.get("msg")):
-                if re.search(r"\b%s\b(?!\.(rc|stdout|stdout_lines|stderr|stderr_lines)\b)" % re.escape(name), s):
-                    err("%s: task %r" % (where, t.get("name")), "debug msg uses %s other than .rc/.stdout/.stderr" % name)
+        stdin_pipe = [s for s in strings(args.get("stdin")) if has_pipe_lookup(s)]
+        reg = t.get("register")
+        allowed = (
+            mod and short(mod) == "command" and t.get("no_log") is True
+            and len(stdin_pipe) == len(task_pipe) and reg in ALLOWED_PIPE_REGISTERS
+        )
+        if not allowed:
+            err("%s: task %r" % (where, tname),
+                "lookup('pipe' is only allowed in the three restore stdin tasks")
+        else:
+            pipe_sites.append(reg)
+        for s in task_pipe:
+            if "vault-pass" in folded(s):
+                err("%s: task %r" % (where, tname),
+                    "vault-pass.sh must not be used through a pipe lookup")
+for p, ds in docs.items():
+    for d in ds:
+        for s in strings(d):
+            if has_pipe_lookup(s) and "vault-pass" in folded(s):
+                err(p, "vault-pass.sh must not be used through a pipe lookup")
+            if has_pipe_lookup(s):
+                # Catch a pipe lookup in vars/defaults/group_vars, not only tasks.
+                in_allowed_task = any(
+                    has_pipe_lookup(x)
+                    for where, ts in all_task_groups
+                    for t in ts
+                    for x in strings(module_args(t, module_of(t)).get("stdin") if module_of(t) else {})
+                    if t.get("register") in ALLOWED_PIPE_REGISTERS and x == s
+                )
+                if not in_allowed_task:
+                    err(p, "lookup('pipe' is only allowed in the three restore stdin tasks")
+if set(pipe_sites) != ALLOWED_PIPE_REGISTERS:
+    err("restic_restore", "the three restore stdin tasks (restic_restore_list, "
+        "restic_restore_stats, restic_restore_run) must each contain a lookup('pipe'; "
+        "found registers %s" % sorted(set(pipe_sites)))
+
+# S3: only the five allowed fields of a secret register, in any module.
+# set_fact may not be sourced from a secret register at all.
+for where, ts in all_task_groups:
+    for t in ts:
+        tname = t.get("name", "<unnamed>")
+        mod = module_of(t)
+        args = module_args(t, mod) if mod else {}
+        loc = "%s: task %r" % (where, tname)
+        if mod and short(mod) == "set_fact":
+            blob = " ".join(strings(args))
+            for name in secret_regs:
+                if re.search(r"\b%s\b" % re.escape(name), blob):
+                    err(loc, "set_fact is sourced from secret register %s" % name)
+        if mod and short(mod) == "debug":
+            for s in list(strings(args.get("var"))) + list(strings(args.get("msg"))) + list(strings(args.get("that"))):
+                if re.search(r"\bhostvars\b", s):
+                    err(loc, "hostvars in debug")
+        for key in ("msg", "that", "fail_msg"):
+            for s in list(strings(args.get(key))) + list(strings(t.get(key))):
+                if re.search(r"\bhostvars\b", s):
+                    err(loc, "hostvars in %s" % key)
+        # Any mention of a secret register outside the allowed fields.
+        # Skip the secret task's own `register:` key (it is a name, not a use).
+        use = dict(t)
+        use.pop("register", None)
+        for s in strings(use):
+            for name in secret_regs:
+                refs = forbidden_reg_refs(s, name)
+                if not refs:
+                    continue
+                if mod and short(mod) == "debug" and args.get("var") == name:
+                    err(loc, "debug var prints the whole register %s" % name)
+                else:
+                    err(loc, "uses %s other than .rc/.stdout/.stderr" % name)
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

@@ -118,7 +118,8 @@ Host preparation and restore run from Rock's workstation, not from CI or a bot.
   on the nodes through the restore role. Bots never install or run them (the binary
   rule above). A bot may run
   `bash ansible/scripts/check.sh` and `bash ansible/scripts/check-selftest.sh`
-  (bash, grep and python3 with PyYAML; nothing is downloaded). Both must pass
+  (bash, grep and python3 with PyYAML; nothing is downloaded) only where PyYAML is
+  already installed; installing PyYAML is a court-wide 2.1 item. Both must pass
   before a change under `ansible/` or `justfile` is proposed. CI does not run them.
 - Secrets in Ansible follow the rules above, plus:
   - Credentials come from Bitwarden at run time through `ansible/scripts/bws-get.sh`,

@@ -198,6 +198,8 @@ Follow ["Rebuilding a node"](../../infrastructure/README.md#rebuilding-a-node) i
 
 **What it uses.** restic, installed from the distro apt repo on the node by the `restic_restore` role, at the exact version pinned in `ansible/inventory/group_vars/docker_hosts.yml` (`restic_apt_version`, a `TODO(rock)` until you fill it in). The repository is on Backblaze B2, reached over its S3 API from the node. Four values come from Bitwarden Secrets Manager at run time, names in `restic_secret_names` (`group_vars/infrastructure.yml`, `core.yml`): the repository string (`s3:https://<B2-S3-HOST>/<BUCKET>/<PATH>`), the B2 keyID, the B2 applicationKey and the repository password. They go to restic over stdin, never to a file, a command line or `environment:`. Backrest stays the Docker SOP for scheduled backups; the host restic exists only so a restore can run before Backrest does.
 
+The B2 application key used for this restore should allow **read and list only**, scoped to that one bucket, and to the prefix if the product lets you set one. A write-capable key is not required (the role only runs `snapshots`, `stats` and `restore`, and passes `--no-lock`) and would sit on the workstation and pass through the node.
+
 **In place, not staged.** Parts B-D restore into a `0700` staging directory and copy with rsync. That needs room for the data twice, and the node's SD card is about 29 GB. `just restore` writes straight to the final paths instead, and protects them differently:
 
 - it takes one explicit snapshot id (never `latest`) and one `--include` per path in `restic_restore_paths`, nothing broader;
@@ -210,7 +212,7 @@ Follow ["Rebuilding a node"](../../infrastructure/README.md#rebuilding-a-node) i
 
 1. `just restore-list pi-a` (or `pi-b`). Pick a snapshot id.
 2. `just restore-dry-run pi-a <SNAPSHOT_ID>`. Read the list of files it would create.
-3. `just restore pi-a <SNAPSHOT_ID>`. Confirm at the prompt.
+3. `just restore pi-a <SNAPSHOT_ID> <SNAPSHOT_ID>`. Retype the snapshot id as the third argument (there is no default); the recipe refuses a mismatch. Then confirm at the prompt.
 
 **Does bootstrap write into the restore paths?** Not file contents. `host/bootstrap.sh` starts Tailscale and Dockhand on the infrastructure node, and nothing on core (`run_bootstrap`, the `steps` arrays). Tailscale writes `/srv/homelab/tailscale/state` and Dockhand writes `/srv/homelab/dockhand/data`; both are hard-excluded and are not in `restic_restore_paths`. The port-53 step only checks. The `accounts` step does touch directory metadata: on infrastructure it runs `install -d -o ntfy -g ntfy -m 0700` on `/srv/homelab/ntfy` and `ntfy/attachments`; on core it creates the Paperless directories, runs `chown -R` on `/srv/homelab/paperless` if that directory's owner differs from `PAPERLESS_UID:PAPERLESS_GID`, and sets modes on `data`, `media`, `export`, `dump` and `consume`. It is safe either side of the restore: the restore only refuses files (not empty directories), and bootstrap re-applies owner and mode afterwards (`chown -R` would also re-own restored Paperless files to that same ID, which is the intended owner). AdGuard, Zoraxy, ntfy and Backrest are started by Dockhand at step 8, so their directories are empty at restore time. Core's restore does not depend on the infrastructure join. UNVERIFIED: core's DNS comes from DHCP and may use the infrastructure node's AdGuard; if the restore reports it cannot resolve the repository host, fix name resolution first (the `dns_fallback` role adds Quad9 as a fallback).
 

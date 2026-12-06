@@ -47,7 +47,7 @@ sudo password (`-K`).
 | `just nfs-enable pi-b` | `playbooks/nfs-enable.yml` | `-K` | core only, after `bootstrap.sh` applied the firewall |
 | `just restore-list HOST` | `playbooks/restore.yml`, mode `list` | `-K` | after finalize |
 | `just restore-dry-run HOST SNAPSHOT` | same, mode `dry-run` | `-K` | after a successful list |
-| `just restore HOST SNAPSHOT` | same, mode `restore` | `-K`, asks to confirm | after a dry run you have read |
+| `just restore HOST SNAPSHOT CONFIRM` | same, mode `restore` | `-K`, asks to confirm | after a dry run you have read; retype the snapshot id as CONFIRM, no default |
 | `just check` / `just check-selftest` | structure and drift checks, and a proof they catch injected failures | n/a | any time; touches no node |
 
 `COMMIT` is the full 40-hex commit to clone onto the node; branch names are

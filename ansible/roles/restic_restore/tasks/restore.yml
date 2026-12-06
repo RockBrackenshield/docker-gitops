@@ -1,9 +1,28 @@
 # Dry-run and real restore. Same stdin contract as list.yml.
 
+- name: Stat each restore target (refuse a symlink)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ restic_restore_paths_clean }}"
+  register: restic_restore_target_stat
+  when: restic_restore_mode == 'restore'
+
+- name: Assert no restore target is a symlink
+  ansible.builtin.assert:
+    that: not item.stat.exists or not item.stat.islnk
+    fail_msg: "{{ item.item }} is a symlink; refuse to restore through it. Point restic_restore_paths at the real directory."
+    quiet: true
+  loop: "{{ restic_restore_target_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: restic_restore_mode == 'restore'
+
 - name: Count non-directory entries already in each target
-  # Prints a number only, so no file names reach the output.
+  # Prints a number only, so no file names reach the output. -H: if a
+  # descendant is a symlink, do not follow it; the target itself was
+  # already refused if it was a symlink.
   ansible.builtin.command:
-    argv: [/bin/sh, -c, 'find "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null | wc -l', sh, "{{ item }}"]
+    argv: [/bin/sh, -c, 'find -H "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null | wc -l', sh, "{{ item }}"]
   loop: "{{ restic_restore_paths_clean }}"
   register: restic_restore_target_scan
   changed_when: false
@@ -50,9 +69,9 @@
         < restic_restore_free.stdout_lines[1] | trim | int
     fail_msg: >-
       Space check failed (stats rc {{ restic_restore_stats.rc }}; the snapshot's restore size plus
-      {{ restic_restore_space_margin_mb }} MB must be below free space under /srv). Stats stderr:
-      {{ restic_restore_stats.stderr_lines[-5:] | join(' | ') }}. Pass restic_restore_space_check=false only after
-      reading the size yourself.
+      {{ restic_restore_space_margin_mb }} MB must be below free space under /srv). Stderr is omitted
+      because restic can print the repository URL; rerun by hand for detail. Pass
+      restic_restore_space_check=false only after reading the size yourself.
     quiet: true
   when: restic_restore_space_check | bool
 
@@ -72,9 +91,11 @@
 - name: Assert restic succeeded
   ansible.builtin.assert:
     that: restic_restore_run.rc == 0
-    fail_msg: "restic restore failed (rc {{ restic_restore_run.rc }}). Last lines of stderr: {{ restic_restore_run.stderr_lines[-8:] | join(' | ') }}"
+    fail_msg: >-
+      restic restore failed (rc {{ restic_restore_run.rc }}). Stderr is omitted because restic can
+      print the repository URL; rerun by hand for detail.
     quiet: true
 
 - name: Show the end of restic's output
   ansible.builtin.debug:
-    msg: "{{ restic_restore_run.stdout_lines[-15:] + restic_restore_run.stderr_lines[-10:] }}"
+    msg: "{{ restic_restore_run.stdout_lines[-15:] }}"

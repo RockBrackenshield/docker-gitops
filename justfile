@@ -116,10 +116,16 @@ restore-dry-run host snapshot space_check="true": (_host host) _restore-guard (_
     cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_restore_mode=dry-run -e restic_restore_snapshot={{ quote(snapshot) }} -e restic_restore_space_check={{ quote(space_check) }}
 
 # Restore SNAPSHOT to disk, in place. Starts nothing. Dry-run it first.
-# force=true adds missing files to a target that already holds some.
+# Retype the snapshot id as CONFIRM (no default). The recipe refuses a
+# mismatch; just's yes/no prompt is not a substitute. force=true adds
+# missing files to a target that already holds some.
+[private]
+_confirm-same snapshot confirm:
+    @[[ {{ quote(snapshot) }} = {{ quote(confirm) }} ]] || { echo "confirm must be the same snapshot id retyped (no default)" >&2; exit 2; }
+
 [confirm]
-restore host snapshot force="false" space_check="true": (_host host) _restore-guard (_snapshot snapshot) (_bool "force" force) (_bool "space_check" space_check)
-    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_restore_mode=restore -e restic_restore_snapshot={{ quote(snapshot) }} -e restic_restore_confirm={{ quote(snapshot) }} -e restic_restore_force={{ quote(force) }} -e restic_restore_space_check={{ quote(space_check) }}
+restore host snapshot confirm force="false" space_check="true": (_host host) _restore-guard (_snapshot snapshot) (_snapshot confirm) (_confirm-same snapshot confirm) (_bool "force" force) (_bool "space_check" space_check)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_restore_mode=restore -e restic_restore_snapshot={{ quote(snapshot) }} -e restic_restore_confirm={{ quote(confirm) }} -e restic_restore_force={{ quote(force) }} -e restic_restore_space_check={{ quote(space_check) }}
 
 # Local structure and drift checks (touches no node). Needs python3 and PyYAML:
 # without PyYAML it fails instead of skipping the structure checks.

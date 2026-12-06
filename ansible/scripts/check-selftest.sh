@@ -214,32 +214,16 @@ reset; printf '\nprobe: "{{ lookup(\x27ansible.builtin.pipe\x27, \x27x/bws-get.s
 expect_fail "S2 bws helper in role defaults" "referenced outside a valid stdin"
 
 reset; play ansible/roles/common/tasks/bws5.yml <<'EOF'
-- name: Good secret task
-  ansible.builtin.command:
-    argv: [true]
-    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
-  register: probe_result
-  no_log: true
-  changed_when: false
-
 - name: Print everything
   ansible.builtin.debug:
-    var: probe_result
+    var: restic_restore_list
 EOF
 expect_fail "S3 debug var of a secret register" "debug var prints the whole register"
 
 reset; play ansible/roles/common/tasks/bws6.yml <<'EOF'
-- name: Good secret task
-  ansible.builtin.command:
-    argv: [true]
-    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
-  register: probe_result
-  no_log: true
-  changed_when: false
-
 - name: Print the invocation
   ansible.builtin.debug:
-    msg: "{{ probe_result.invocation }}"
+    msg: "{{ restic_restore_list.invocation }}"
 EOF
 expect_fail "S3 debug msg of a secret register field" "other than .rc/.stdout/.stderr"
 
@@ -263,6 +247,114 @@ p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/list.yml"); t 
 p.write_text(t.replace("msg: \"{{ restic_restore_list.stdout_lines }}\"", "var: restic_restore_list"))
 EOF2
 expect_fail "restic role: debug prints the whole register" "debug var prints the whole register"
+
+
+# N1 (Malis): 13 probes the previous S3 missed. Use the role's existing
+# secret registers; a new pipe lookup would itself fail the three-site rule.
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Persist the register
+  ansible.builtin.set_fact:
+    leaked: "{{ restic_restore_list }}"
+EOF
+expect_fail "N1 set_fact from a secret register" "set_fact is sourced from secret register"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Persist the register, then print it
+  ansible.builtin.set_fact:
+    leaked: "{{ restic_restore_list }}"
+- name: Print the fact
+  ansible.builtin.debug:
+    var: leaked
+EOF
+expect_fail "N1 set_fact from a secret register, then a debug" "set_fact is sourced from secret register"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Assert with invocation in the message
+  ansible.builtin.assert:
+    that: restic_restore_list.rc == 0
+    fail_msg: "{{ restic_restore_list.invocation }}"
+    quiet: true
+EOF
+expect_fail "N1 .invocation in an assert fail_msg" "other than .rc/.stdout/.stderr"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Assert on the invocation
+  ansible.builtin.assert:
+    that: restic_restore_list.invocation is defined
+    quiet: true
+EOF
+expect_fail "N1 .invocation in an assert that" "other than .rc/.stdout/.stderr"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Fail with the invocation
+  ansible.builtin.fail:
+    msg: "{{ restic_restore_list.invocation }}"
+EOF
+expect_fail "N1 .invocation in a fail msg" "other than .rc/.stdout/.stderr"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Copy the register
+  ansible.builtin.copy:
+    dest: /tmp/x
+    content: "{{ restic_restore_list }}"
+    mode: "0600"
+EOF
+expect_fail "N1 copy content from a secret register" "other than .rc/.stdout/.stderr"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Print hostvars
+  ansible.builtin.debug:
+    var: hostvars
+EOF
+expect_fail "N1 debug var hostvars" "hostvars in debug"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Print hostvars in a message
+  ansible.builtin.debug:
+    msg: "{{ hostvars[inventory_hostname] }}"
+EOF
+expect_fail "N1 debug msg hostvars" "hostvars in debug"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Assert using hostvars
+  ansible.builtin.assert:
+    that: hostvars[inventory_hostname].ansible_user is defined
+    fail_msg: "missing user in {{ hostvars }}"
+    quiet: true
+EOF
+expect_fail "N1 hostvars in an assert that or fail_msg" "hostvars in"
+
+reset; printf '\nprobe: "{{ lookup(\x27ansible.builtin.pipe\x27, \x27x/\x27 ~ \x27bws-\x27 ~ \x27get.sh A\x27) }}"\n' >>"$work/ansible/roles/common/defaults/main.yml"
+expect_fail "N1 bws helper name split by concatenation" "referenced outside a valid stdin"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Vault password via pipe
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ lookup('ansible.builtin.pipe', 'ansible/scripts/vault-pass.sh') }}"
+  no_log: true
+EOF
+expect_fail "N1 vault-pass.sh through a pipe lookup" "vault-pass.sh must not be used through a pipe lookup"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: A fourth pipe lookup
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  register: extra_secret
+  no_log: true
+  changed_when: false
+EOF
+expect_fail "N1 lookup pipe outside the three stdin tasks" "lookup('pipe' is only allowed in the three restore stdin tasks"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: Secret field in failed_when
+  ansible.builtin.command:
+    argv: [true]
+  changed_when: false
+  failed_when: restic_restore_list.stdin is defined
+EOF
+expect_fail "N1 secret register field in failed_when" "other than .rc/.stdout/.stderr"
 
 reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
 out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {
