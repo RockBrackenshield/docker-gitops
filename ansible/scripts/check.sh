@@ -64,7 +64,7 @@ for q in 9.9.9.9 149.112.112.112; do
   grep -q "$q" ansible/roles/dns_fallback/tasks/main.yml || bad "Quad9 $q missing from dns_fallback"
 done
 for node in infrastructure core; do
-  for d in $(sed -nE 's/^  - (\/srv\/[^ ]+)$/\1/p' ansible/inventory/group_vars/$node.yml) \
+  for d in $(sed -nE '/^host_dirs_[a-z_]+:/,/^[a-z]/s/^  - (\/srv\/[^ ]+)$/\1/p' ansible/inventory/group_vars/$node.yml) \
            $(sed -nE '/^host_dirs_(common|private):/,/^[a-z]/s/^  - (\/srv\/[^ ]+)$/\1/p' "$gv"); do
     grep -qE "(^|[[:space:]])$d([[:space:]]|\\\\|$)" host/$node/user-data || bad "$d is not in host/$node/user-data"
   done

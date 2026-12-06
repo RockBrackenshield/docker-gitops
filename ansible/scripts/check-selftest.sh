@@ -243,6 +243,27 @@ reset; play ansible/roles/common/tasks/bws6.yml <<'EOF'
 EOF
 expect_fail "S3 debug msg of a secret register field" "other than .rc/.stdout/.stderr"
 
+# The same rules against the real restic_restore role files.
+reset; sed -i '/^  no_log: true$/d' "$work/ansible/roles/restic_restore/tasks/list.yml"
+expect_fail "restic role: list.yml without no_log" "may only appear in stdin of an ansible.builtin.command task"
+
+reset; sed -i 's/^    stdin: /    chdir: /' "$work/ansible/roles/restic_restore/tasks/restore.yml"
+expect_fail "restic role: bws helper moved out of stdin" "may only appear in stdin of an ansible.builtin.command task"
+
+reset; python3 - "$work" <<'EOF2'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml"); t = p.read_text()
+p.write_text(t.replace("  register: restic_free\n", "  register: restic_free\n  environment:\n    RESTIC_PASSWORD: placeholder\n", 1))
+EOF2
+expect_fail "restic role: environment with a secret-named key" "environment: carries a secret-named key or value"
+
+reset; python3 - "$work" <<'EOF2'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/list.yml"); t = p.read_text()
+p.write_text(t.replace("msg: \"{{ restic_list.stdout_lines }}\"", "var: restic_list"))
+EOF2
+expect_fail "restic role: debug prints the whole register" "debug var prints the whole register"
+
 reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
 out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {
   if grep -qF "PyYAML is required" <<<"$out"; then echo "ok    PyYAML missing fails closed"; pass=$((pass + 1))

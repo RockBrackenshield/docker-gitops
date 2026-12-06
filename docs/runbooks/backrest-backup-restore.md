@@ -194,18 +194,36 @@ docker start ntfy
 
 ## Part E: whole-node restore ("Rebuilding a node" step 5)
 
-Follow ["Rebuilding a node"](../../infrastructure/README.md#rebuilding-a-node) in order. This runbook is step 5 only.
+Follow ["Rebuilding a node"](../../infrastructure/README.md#rebuilding-a-node) in order. This runbook is step 5 only. From your workstation, `just restore-list`, `just restore-dry-run` and `just restore` (see [`ansible/README.md`](../../ansible/README.md)) put the files on the new card. Nothing is started: no container, no Dockhand stack.
 
-At step 5 the new card does not yet have Dockhand or the Backrest stack (those are step 8). `--restore-prep` was reserved for this moment and is not implemented. How the restic repository is opened, and how data lands on the new card at step 5, is **TBD**. Do not invent a restic or Backrest CLI.
+**What it uses.** restic, installed from the distro apt repo on the node by the `restic_restore` role, at the exact version pinned in `ansible/inventory/group_vars/docker_hosts.yml` (`restic_apt_version`, a `TODO(rock)` until you fill it in). The repository is on Backblaze B2, reached over its S3 API from the node. Four values come from Bitwarden Secrets Manager at run time, names in `restic_secret_names` (`group_vars/infrastructure.yml`, `core.yml`): the repository string (`s3:https://<B2-S3-HOST>/<BUCKET>/<PATH>`), the B2 keyID, the B2 applicationKey and the repository password. They go to restic over stdin, never to a file, a command line or `environment:`. Backrest stays the Docker SOP for scheduled backups; the host restic exists only so a restore can run before Backrest does.
 
-Until that is decided, do not skip ahead with an undocumented tool. Two options remain open:
+**In place, not staged.** Parts B-D restore into a `0700` staging directory and copy with rsync. That needs room for the data twice, and the node's SD card is about 29 GB. `just restore` writes straight to the final paths instead, and protects them differently:
 
-- **TBD:** implement `--restore-prep` and the `restore-<NODE>` projects in a separately approved change, then restore at step 5 as the checklist already writes.
-- **TBD:** restore after Backrest is deployed in step 8 (that deviates from the written order).
+- it takes one explicit snapshot id (never `latest`) and one `--include` per path in `restic_restore_paths`, nothing broader;
+- it uses `--overwrite never`, so a file already on disk is never replaced;
+- it refuses a path that already holds files, unless you pass `force=true` (which then only adds missing files);
+- it compares the snapshot's restore size (the whole snapshot, so conservative) plus a 512 MB margin with free space under `/srv`, and refuses if it does not fit;
+- `restic_hard_excludes` can never be a target: Tailscale state, Dockhand data, `/srv/backrest` (cache, tmp, secrets), Paperless `consume` and database directories, and RomM's live database.
 
-When a restore method exists, restore into a `0700` staging directory and copy with `rsync -aHAX --numeric-ids` as in Part B, and recreate `/srv/backrest/secrets/ntfy-token` on both nodes before the Backrest stack is started (step 9 in the checklist, `infrastructure/README.md` §7.1). Then do Part D2 and the lost-card rotations in `bws-token-rotation.md` for any secret that changed after the snapshot date.
+**Order.** The repository is on the internet, so this step does not need Tailscale or the infrastructure node's join, on either node. Run it after `just finalize` (it asks for the sudo password) and before step 8, while the data directories are still empty:
 
-**Verify:** the paths you expected from Part A's snapshot are on the node, staging directories have been deleted (B3), and the repository password is not in a file on the node or in shell history.
+1. `just restore-list pi-a` (or `pi-b`). Pick a snapshot id.
+2. `just restore-dry-run pi-a <SNAPSHOT_ID>`. Read the list of files it would create.
+3. `just restore pi-a <SNAPSHOT_ID>`. Confirm at the prompt.
+
+**Does bootstrap write into the restore paths?** No. `host/bootstrap.sh` starts Tailscale and Dockhand on the infrastructure node, and nothing on core (`run_bootstrap`, the `steps` arrays). Tailscale writes `/srv/homelab/tailscale/state` and Dockhand writes `/srv/homelab/dockhand/data`; both are hard-excluded and are not in `restic_restore_paths`. The port-53 step only checks. AdGuard, Zoraxy, ntfy and Backrest are started by Dockhand at step 8, so their directories are empty at restore time. Core's restore does not depend on the infrastructure join. UNVERIFIED: core's DNS comes from DHCP and may use the infrastructure node's AdGuard; if the restore reports it cannot resolve the repository host, fix name resolution first (the `dns_fallback` role adds Quad9 as a fallback).
+
+Then, in the existing order: recreate `/srv/backrest/secrets/ntfy-token` on both nodes before the Backrest stack is started (step 9 in the checklist, `infrastructure/README.md` §7.1); load the databases from the restored dumps (Part C for Paperless; RomM has no documented procedure); do Part D2 and the lost-card rotations in `bws-token-rotation.md` for any secret that changed after the snapshot date.
+
+**Verify:**
+
+- `restore-dry-run` and `restore` end with restic's summary and a zero exit; the play ends with no failed task.
+- `sudo find <PATH> -mindepth 1 | head` shows the files for each path in `restic_restore_paths`; `sudo stat -c '%U:%G %a' /srv /srv/homelab` still shows the modes the node had before. UNVERIFIED: restic may also apply the snapshot's metadata to directories above the included paths; if it did, correct them (`host/*/user-data` has the intended modes).
+- `docker ps` shows only what bootstrap started (Tailscale, Dockhand on infrastructure; nothing on core).
+- The repository password and keys are not in a file on the node, in `ps`, or in shell history. The wrapper `/usr/local/sbin/homelab-restic-stdin` is gone.
+
+**The path lists are defaults** taken from the table above. Confirm them against each node's live Backrest plan (UNVERIFIED) and edit `restic_restore_paths` in `group_vars` before the first real restore.
 
 ## Rollback
 
@@ -213,7 +231,7 @@ When a restore method exists, restore into a `0700` staging directory and copy w
 - **Parts B–D:** if the restore is wrong, stop the app again (`docker stop`, not `compose down -v`) and copy back from `<RESTORE_ID>-old`, or repeat from an older snapshot or the safety dump. Leave the app down until a verify passes.
 - **Part C:** if `pg_restore` fails, do not `docker start paperless` until you have reloaded the safety dump or otherwise recovered. Never `docker compose up`.
 - **Every path, including an abort:** delete `/srv/backrest/restore-staging/<RESTORE_ID>` (and, once accepted, `-old` and `-pre`) and confirm `ls` fails. Clear the workstation clipboard.
-- **Part E:** if the rebuild cannot restore data, the rest of ["Rebuilding a node"](../../infrastructure/README.md#rebuilding-a-node) can still bring the node up empty; data waits on the TBD in Part E.
+- **Part E:** `just restore` restores in place with `--overwrite never`, so there is no `-old` copy: it only adds files that were missing. To undo, delete the files it created (the dry-run listing names them) and repeat from another snapshot. If the rebuild cannot restore data, the rest of ["Rebuilding a node"](../../infrastructure/README.md#rebuilding-a-node) can still bring the node up empty.
 
 ## References
 
@@ -228,8 +246,8 @@ When a restore method exists, restore into a `0700` staging directory and copy w
 
 - Live Backrest repo URL, retention, and include/exclude lists (`config.json` is not in Git).
 - Backrest UI control labels, click path, and the exact subpath it writes under the staging directory.
-- How `BACKREST_REPO_PASSWORD_<NODE>` is supplied today; `--restore-prep` is reserved only.
-- How step 5 of "Rebuilding a node" runs before Backrest is deployed.
+- `--restore-prep` is reserved only; Part E's `just restore` replaces the need for it at step 5, with the repository password read from Bitwarden at run time.
+- Part E: restic's include and parent-directory metadata behavior with `--target /`, the `total_size` key in `restic stats --json`, whether the B2 key is read-only (the role passes `--no-lock`), and whether the B2 region is detected from the endpoint host. None of it has been run (no restic here).
 - Closing core's unfiltered `:9898` in a separate repo PR (bind loopback or add core firewall rules). This runbook does not change compose.
 - Whether `pg_restore` via `docker exec` into `paperless-db` needs a password.
 - A RomM database restore procedure (dumps exist; no restore steps are in the repo).

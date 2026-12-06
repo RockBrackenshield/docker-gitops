@@ -20,3 +20,26 @@ host_dirs_node:
   - /srv/paperless/db
   - /srv/paperless/broker
 host_dirs_root_only: []
+
+# Restore (just restore-*): see infrastructure.yml. The key pair may be shared
+# between nodes; the repository string and password are per node.
+restic_secret_names:
+  - RESTIC_ENV_REPOSITORY_CORE
+  - RESTIC_ENV_B2_KEY_ID
+  - RESTIC_ENV_B2_APPLICATION_KEY
+  - BACKREST_REPO_PASSWORD_CORE
+# Explicit paths. Left out on purpose: romm/library and shelfmark/books (media,
+# size unknown; add them if Backrest backs them up), romm/redis-data (cache),
+# and the live databases (restore Postgres and MariaDB from the dumps).
+restic_restore_paths:
+  - /srv/homelab/backrest/data
+  - /srv/homelab/backrest/config
+  - /srv/homelab/paperless/data
+  - /srv/homelab/paperless/media
+  - /srv/homelab/paperless/export
+  - /srv/homelab/paperless/dump
+  - /srv/homelab/romm/resources
+  - /srv/homelab/romm/assets
+  - /srv/homelab/romm/config
+  - /srv/homelab/shelfmark/config
+  - /srv/romm/dump

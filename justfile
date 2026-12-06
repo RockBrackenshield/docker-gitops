@@ -85,6 +85,42 @@ nfs-enable host: (_host host)
     @[ {{ quote(host) }} = pi-b ] || { echo "nfs-enable is for pi-b (core) only" >&2; exit 2; }
     cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/nfs-enable.yml --limit {{ quote(host) }} --ask-become-pass
 
+# --- Restore to disk (restic from the distro repo; Backblaze B2 over S3) ------
+# Run after finalize, so each uses -K. The repository string, B2 keyID,
+# applicationKey and repository password come from Bitwarden at run time and
+# reach restic over stdin; nothing is typed into this terminal but the Bitwarden
+# access token (hidden prompt: once for the vault password, once per restic
+# step) and the sudo password. Pipelining must stay on and remote files off,
+# so these export both; ANSIBLE_DEBUG must be unset (it can print secrets).
+# In place, no staging: see docs/runbooks/backrest-backup-restore.md Part E.
+restore_env := "ANSIBLE_PIPELINING=1 ANSIBLE_KEEP_REMOTE_FILES=0"
+
+[private]
+_restore-guard:
+    @case "${ANSIBLE_DEBUG:-}" in ""|0|false|False) ;; *) echo "unset ANSIBLE_DEBUG first (it can print secrets)" >&2; exit 2 ;; esac
+
+[private]
+_snapshot snapshot:
+    @[[ {{ quote(snapshot) }} =~ ^[0-9a-f]{8,64}$ ]] || { echo "snapshot must be a hex snapshot id from restore-list (8 to 64 characters; 'latest' is refused)" >&2; exit 2; }
+
+[private]
+_bool name value:
+    @[[ {{ quote(value) }} =~ ^(true|false)$ ]] || { echo "{{ name }} must be true or false" >&2; exit 2; }
+
+# List the snapshots in HOST's repository (changes nothing but installs restic)
+restore-list host: (_host host) _restore-guard
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_mode=list
+
+# Show what restoring SNAPSHOT would write; writes nothing (restic >= 0.17)
+restore-dry-run host snapshot space_check="true": (_host host) _restore-guard (_snapshot snapshot) (_bool "space_check" space_check)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_mode=dry-run -e restic_snapshot={{ quote(snapshot) }} -e restic_space_check={{ quote(space_check) }}
+
+# Restore SNAPSHOT to disk, in place. Starts nothing. Dry-run it first.
+# force=true adds missing files to a target that already holds some.
+[confirm]
+restore host snapshot force="false" space_check="true": (_host host) _restore-guard (_snapshot snapshot) (_bool "force" force) (_bool "space_check" space_check)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_mode=restore -e restic_snapshot={{ quote(snapshot) }} -e restic_restore_confirm={{ quote(snapshot) }} -e restic_restore_force={{ quote(force) }} -e restic_space_check={{ quote(space_check) }}
+
 # Local structure and drift checks (touches no node). Needs python3 and PyYAML:
 # without PyYAML it fails instead of skipping the structure checks.
 check:

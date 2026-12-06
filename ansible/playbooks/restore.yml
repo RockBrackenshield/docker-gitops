@@ -1,0 +1,13 @@
+# Restore data from the Backblaze B2 restic repository onto a node's disk.
+# Run only through `just restore-list`, `just restore-dry-run` or
+# `just restore` (they pass the mode and set the required environment).
+# Not imported by any other playbook. Starts nothing: no docker call, no
+# service start. The repository is on the internet, so this does not need
+# Tailscale or the infrastructure join (docs/runbooks/backrest-backup-restore.md
+# Part E). Run it after `just finalize HOST`, so it always uses -K.
+- name: Restore from restic to disk
+  hosts: docker_hosts
+  serial: 1
+  roles:
+    - secret_preflight
+    - restic_restore

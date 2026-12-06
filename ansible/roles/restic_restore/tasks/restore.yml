@@ -1,0 +1,66 @@
+# Dry-run and real restore. Same stdin contract as list.yml.
+
+- name: Count non-directory entries already in each target
+  # Prints a number only, so no file names reach the output.
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, 'find "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null | wc -l', sh, "{{ item }}"]
+  loop: "{{ restic_restore_paths }}"
+  register: restic_target_scan
+  changed_when: false
+  when: restic_mode == 'restore'
+
+- name: Assert every target is empty of files (unless forced)
+  ansible.builtin.assert:
+    that: (restic_restore_force | bool) or (item.stdout | trim | int == 0)
+    fail_msg: "{{ item.item }} already holds files. Restore only into a fresh node, or pass restic_restore_force=true to add missing files (--overwrite never leaves existing files alone)."
+    quiet: true
+  loop: "{{ restic_target_scan.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: restic_mode == 'restore'
+
+- name: Read the snapshot's restore size
+  ansible.builtin.command:
+    argv: ["{{ restic_wrapper }}", stats, "{{ restic_snapshot }}", --mode, restore-size, --json, --no-cache, --no-lock]
+    stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
+  register: restic_stats
+  no_log: true
+  changed_when: false
+  failed_when: false
+  when: restic_space_check | bool
+
+- name: Read free bytes under /srv
+  ansible.builtin.command:
+    argv: [df, --output=avail, -B1, /srv]
+  register: restic_free
+  changed_when: false
+  when: restic_space_check | bool
+
+- name: Assert the whole snapshot fits with a margin
+  # Conservative: restic_stats is the whole snapshot, not only the included paths.
+  ansible.builtin.assert:
+    that:
+      - restic_stats.rc == 0
+      - (restic_stats.stdout | from_json).total_size | int + (restic_space_margin_mb | int * 1048576) < restic_free.stdout_lines[1] | trim | int
+    fail_msg: "Space check failed (stats rc {{ restic_stats.rc }}; the snapshot's restore size plus {{ restic_space_margin_mb }} MB must be below free space under /srv). Stats stderr: {{ restic_stats.stderr_lines[-5:] | join(' | ') }}. Pass restic_space_check=false only after reading the size yourself."
+    quiet: true
+  when: restic_space_check | bool
+
+- name: Restore (dry run lists what would change; a real run writes to disk)
+  ansible.builtin.command:
+    argv: "{{ [restic_wrapper, 'restore', restic_snapshot, '--target', '/', '--overwrite', 'never', '--no-cache', '--no-lock'] + (['--dry-run', '-vv'] if restic_mode == 'dry-run' else []) + (restic_restore_paths | map('regex_replace', '^', '--include=') | list) }}"
+    stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
+  register: restic_restore_run
+  no_log: true
+  changed_when: restic_mode == 'restore'
+  failed_when: false
+
+- name: Assert restic succeeded
+  ansible.builtin.assert:
+    that: restic_restore_run.rc == 0
+    fail_msg: "restic restore failed (rc {{ restic_restore_run.rc }}). Last lines of stderr: {{ restic_restore_run.stderr_lines[-8:] | join(' | ') }}"
+    quiet: true
+
+- name: Show the end of restic's output
+  ansible.builtin.debug:
+    msg: "{{ restic_restore_run.stdout_lines[-15:] + restic_restore_run.stderr_lines[-10:] }}"

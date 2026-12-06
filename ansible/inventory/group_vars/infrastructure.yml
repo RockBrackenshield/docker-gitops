@@ -11,3 +11,23 @@ host_dirs_node:
 # Root-only: Dockhand's encryption key and the SOPS age identity.
 host_dirs_root_only:
   - /srv/homelab/dockhand/data
+
+# Restore (just restore-*): Bitwarden secret names, read in this order and fed to
+# restic over stdin: repository string (s3:https://HOST/BUCKET/PATH), B2 keyID,
+# B2 applicationKey, repository password. PLACEHOLDER names: create secrets
+# with these names, or change them here. The name must match the bws-get.sh
+# allowlist (RESTIC_ENV_* or BACKREST_REPO_PASSWORD_*).
+restic_secret_names:
+  - RESTIC_ENV_REPOSITORY_INFRASTRUCTURE
+  - RESTIC_ENV_B2_KEY_ID
+  - RESTIC_ENV_B2_APPLICATION_KEY
+  - BACKREST_REPO_PASSWORD_INFRASTRUCTURE
+# Explicit paths, nothing broader (one --include each). Dockhand and Tailscale
+# state are deliberately absent; ntfy's cache.db* is left out by naming user.db.
+# Defaults from the runbook table; confirm against the live Backrest plan.
+restic_restore_paths:
+  - /srv/homelab/backrest/data
+  - /srv/homelab/backrest/config
+  - /srv/homelab/adguard
+  - /srv/homelab/zoraxy
+  - /srv/homelab/ntfy/user.db

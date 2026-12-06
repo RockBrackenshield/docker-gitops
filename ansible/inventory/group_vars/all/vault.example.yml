@@ -10,6 +10,6 @@
 vault_admin_user: "<admin-user>"
 vault_infra_lan_ip: "<infra-lan-ip>"
 vault_ssh_public_key_file: "<path-to-public-key>"
-# Used by the restore playbook (commit 3, pending Rock's backend answer).
-vault_restic_repository_infrastructure: "<restic-repository>"
-vault_restic_repository_core: "<restic-repository>"
+# The restic repository string, B2 keys and repository passwords are not here:
+# they come from Bitwarden at run time (see restic_secret_names in
+# group_vars/infrastructure.yml and core.yml).

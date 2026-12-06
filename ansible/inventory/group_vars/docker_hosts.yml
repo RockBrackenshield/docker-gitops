@@ -17,6 +17,24 @@ bws_zip_url: https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bw
 bws_zip_sha256: 18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e
 bws_bin_sha256: 3633cb277faf94fb446fa8eff492d447ed4b1b1fbc2bbf59528e034c06bdc167
 
+# restic from the distro apt repo, for the restore role only (no host Backrest;
+# Backrest stays the Docker SOP for scheduled backups). Exact apt version string,
+# like docker_engine_versions. TODO(rock): fill in the version you approve; the
+# restic_restore role fails while it is TODO. Suggestion only, not approved:
+# Debian trixie's arm64 index (checked Dec 6, 2026) lists 0.18.0-1+b4; check
+# what your Raspberry Pi OS release's index offers with `apt-cache policy restic`.
+restic_apt_version: "TODO(rock)"
+# Never restore into these (host/README.md, runbook Part E). Tailscale and
+# Dockhand are started by bootstrap.sh and own state there; the rest is
+# outside the backed-up tree or transient.
+restic_hard_excludes:
+  - /srv/homelab/tailscale
+  - /srv/homelab/dockhand
+  - /srv/backrest
+  - /srv/homelab/paperless/consume
+  - /srv/paperless
+  - /srv/romm/db
+
 # Directories every node gets (host/*/user-data).
 host_dirs_common:
   - /srv/homelab/backrest/data
