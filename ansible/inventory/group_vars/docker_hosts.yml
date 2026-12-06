@@ -2,14 +2,12 @@
 docker_apt_key_url: https://download.docker.com/linux/debian/gpg
 docker_apt_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 docker_apt_repo_url: https://download.docker.com/linux/debian
-# Exact apt version strings (N7). TODO(rock): fill these in from the
-# versions you approve; the docker_engine role fails while any is TODO.
-docker_engine_versions:
-  docker-ce: "TODO(rock)"
-  docker-ce-cli: "TODO(rock)"
-  containerd.io: "TODO(rock)"
-  docker-buildx-plugin: "TODO(rock)"
-  docker-compose-plugin: "TODO(rock)"
+# Docker Engine major hold (Rock, Dec 6, 2026, 7:12 AM ET). Not guessed.
+# Confirm the integer with `docker version` on a node (Server Version, the
+# number before the first dot, for example 28 from 28.x.y). The role fails
+# closed while this is unset or not an integer. Changing major is this one
+# line; the role rewrites /etc/apt/preferences.d/docker-ce-major.
+docker_engine_major: TODO(rock)
 
 # bws 2.1.0 (same pins as host/bootstrap.sh and host/README.md).
 bws_version: "2.1.0"
@@ -18,12 +16,10 @@ bws_zip_sha256: 18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e
 bws_bin_sha256: 3633cb277faf94fb446fa8eff492d447ed4b1b1fbc2bbf59528e034c06bdc167
 
 # restic from the distro apt repo, for the restore role only (no host Backrest;
-# Backrest stays the Docker SOP for scheduled backups). Exact apt version string,
-# like docker_engine_versions. TODO(rock): fill in the version you approve; the
-# restic_restore role fails while it is TODO. Suggestion only, not approved:
-# Debian trixie's arm64 index (checked Dec 6, 2026) lists 0.18.0-1+b4; check
-# what your Raspberry Pi OS release's index offers with `apt-cache policy restic`.
-restic_apt_version: "TODO(rock)"
+# Backrest stays the Docker SOP for scheduled backups). The role installs
+# whatever the configured apt sources currently offer (state: latest) and
+# asserts the installed binary is >= 0.17.0 (needed for --dry-run and
+# --overwrite). Check what would be installed with `apt-cache policy restic`.
 # Never restore into these (host/README.md, runbook Part E). Tailscale and
 # Dockhand are started by bootstrap.sh and own state there; the rest is
 # outside the backed-up tree or transient.

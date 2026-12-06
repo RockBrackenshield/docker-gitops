@@ -4,3 +4,5 @@ docker_packages:
   - containerd.io
   - docker-buildx-plugin
   - docker-compose-plugin
+# Apt preferences the role owns and rewrites on each run.
+docker_engine_pin_file: /etc/apt/preferences.d/docker-ce-major

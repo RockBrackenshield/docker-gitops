@@ -36,7 +36,7 @@ _stage-write node mount:
     python3 {{ quote(render_py) }} stage --node {{ quote(node) }} --mount {{ quote(mount) }}
 
 # --- Ansible host prep (ansible/) -------------------------------------------
-# Needs ansible-core >= 2.15 (TODO(rock): record the exact version) and
+# Needs ansible-core >= 2.15 (Rock tested with 2.22.1; not a pin) and
 # bws 2.1.0 on this workstation. Hosts are the inventory aliases pi-a
 # (infrastructure) and pi-b (core), resolved through ~/.ssh/config.
 # The vault password comes from Bitwarden at run time (scripts/vault-pass.sh

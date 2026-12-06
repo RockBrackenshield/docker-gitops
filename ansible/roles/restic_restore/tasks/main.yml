@@ -40,14 +40,12 @@
 # later (checklist step 8), so run the restore before that, while their data
 # directories are still empty. A restore never needs the infrastructure join.
 
-- name: Assert the mode, the pinned restic version and the inputs
+- name: Assert the mode and the inputs
   ansible.builtin.assert:
     that:
       - restic_restore_mode is defined
       - restic_restore_mode in ['list', 'dry-run', 'restore']
       - not ansible_check_mode
-      - restic_apt_version is string
-      - restic_apt_version is match('^[0-9]+[.][0-9]+[.][0-9]+-[0-9A-Za-z.+~]+$')
       - restic_secret_names is sequence
       - restic_secret_names | length == 4
       - restic_restore_mode == 'list' or restic_restore_snapshot is match('^[0-9a-f]{8,64}$')
@@ -60,8 +58,7 @@
       - restic_restore_paths | reject('match', '^/srv(/(?!\.\.?(/|$))[A-Za-z0-9._-]+)+\Z') | list | length == 0
       - restic_hard_excludes | length > 0
     fail_msg: >-
-      restic_restore preconditions failed. restic_apt_version must be set from
-      the TODO in inventory/group_vars/docker_hosts.yml (X.Y.Z-debianrev); a
+      restic_restore preconditions failed. A
       dry-run or restore needs a hex snapshot id (never 'latest'); a restore
       also needs restic_restore_confirm equal to that id; restic_restore_paths
       must be absolute paths under /srv with no '.', '..' or empty segments;
@@ -95,10 +92,13 @@
     quiet: true
   loop: "{{ restic_restore_paths_clean }}"
 
-- name: Install restic from the distro repo (exact version, no recommended packages)
+- name: Install restic from the distro repo (latest, no recommended packages)
+  # state: latest is idempotent: apt installs or upgrades to the newest
+  # version the configured sources offer, and reports no change when that
+  # version is already present.
   ansible.builtin.apt:
-    name: "restic={{ restic_apt_version }}"
-    state: present
+    name: restic
+    state: latest
     update_cache: true
     cache_valid_time: 3600
     install_recommends: false
@@ -109,13 +109,16 @@
   register: restic_restore_installed
   changed_when: false
 
-- name: Assert it is the pinned upstream version and supports dry-run and --overwrite
+- name: Assert the installed restic is at least 0.17.0 (dry-run and --overwrite)
   ansible.builtin.assert:
     that:
-      - restic_restore_installed.stdout.split(' ')[1] == restic_apt_version.split('-')[0]
       - restic_restore_installed.stdout.split(' ')[1] is version('0.17.0', '>=')
-    fail_msg: "Installed restic does not match restic_apt_version, or is older than 0.17.0 (needed for restore --dry-run and --overwrite)."
+    fail_msg: "Installed restic is older than 0.17.0 (needed for restore --dry-run and --overwrite)."
     quiet: true
+
+- name: Record the installed restic version (no secrets)
+  ansible.builtin.debug:
+    msg: "{{ restic_restore_installed.stdout }}"
 
 - name: Run the restic step, then remove the wrapper
   block:

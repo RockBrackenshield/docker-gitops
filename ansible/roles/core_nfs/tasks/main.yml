@@ -26,14 +26,9 @@
 - name: Remove a leftover policy-rc.d from a prior interrupted run
   ansible.builtin.include_tasks: cleanup_policy_rcd.yml
 
-- name: Is nfs-kernel-server installed?
-  ansible.builtin.command: dpkg-query -W -f=${Status} nfs-kernel-server
-  register: core_nfs_pkg
-  changed_when: false
-  failed_when: false
-
-- name: Install nfs-kernel-server without letting postinst start it
-  when: "'install ok installed' not in core_nfs_pkg.stdout"
+- name: Install or upgrade nfs-kernel-server without letting postinst start it
+  # Always go through policy-rc.d, including upgrades. state: latest is
+  # idempotent: no change when the installed package is already the newest.
   block:
     - name: Check for an existing policy-rc.d
       ansible.builtin.stat:
@@ -55,10 +50,10 @@
         mode: "0755"
       register: core_nfs_policy_written
 
-    - name: Install nfs-kernel-server
+    - name: Install nfs-kernel-server (latest from the configured repos)
       ansible.builtin.apt:
         name: nfs-kernel-server
-        state: present
+        state: latest
   always:
     - name: Remove the temporary policy-rc.d
       ansible.builtin.file:

@@ -90,5 +90,17 @@ python3 "$(dirname "$0")/check_structure.py" || bad "structure check failed (see
 # 11. B1 regression: path pattern, Clean, bypasses, default paths (stdlib only).
 python3 ansible/tests/test_restore_paths.py || bad "restore path tests failed"
 
+# 12. Docker major hold and unpinned restic: the old exact-version vars must
+#     stay gone; docker_engine_major and the apt preferences file must exist.
+#     The integer itself may remain TODO(rock) until Rock fills it in; the
+#     role fails closed at runtime if it is not an integer.
+hits=$(agrep 'docker_engine_versions|restic_apt_version')
+[ -z "$hits" ] || bad "old exact-version vars must stay gone:"$'
+'"$hits"
+grep -q '^docker_engine_major:' ansible/inventory/group_vars/docker_hosts.yml   || bad "docker_engine_major is missing from group_vars/docker_hosts.yml"
+grep -rq 'preferences.d' ansible/roles/docker_engine/ && grep -q 'Pin: version 5:' ansible/roles/docker_engine/tasks/main.yml || bad "docker_engine role must write an apt preferences file with Pin: version 5:<major>.*"
+python3 -c "import pathlib,sys; t=pathlib.Path('ansible/roles/restic_restore/tasks/main.yml').read_text(); sys.exit(0 if 'name: restic\n    state: latest\n' in t else 1)"   || bad "restic_restore must install restic with state: latest"
+grep -q "version('0.17.0', '>=')" ansible/roles/restic_restore/tasks/main.yml   || bad "restic_restore must keep the >= 0.17.0 assert"
+
 if [ "$fail" -ne 0 ]; then echo "check: FAILED" >&2; exit 1; fi
 echo "check: ok"

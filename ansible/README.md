@@ -15,12 +15,14 @@ that touches data is the restore play (below).
 
 ## Workstation prerequisites
 
-Versions are not recorded yet. TODO(rock): fill these in with the output of the
-version commands, so the PR and this file name what was actually tested.
+Rock's workstation runs ansible-core 2.22.1 (his words, Dec 6, 2026, 7:07 AM ET).
+That is the version these plays are documented against, not a hard pin. The
+minimum remains 2.15 (`deb822_repository`, `systemd_service`). Other tool
+versions below are still minima until he records a test run.
 
-| Tool | Needed for | Minimum |
+| Tool | Needed for | Minimum (tested) |
 |---|---|---|
-| ansible-core | every recipe except `render`, `validate`, `stage`, `check` | 2.15 (`deb822_repository`, `systemd_service`) |
+| ansible-core | every recipe except `render`, `validate`, `stage`, `check` | 2.15 (Rock tested with 2.22.1) |
 | just | the recipes in the [justfile](../justfile) | 1.17 (`[confirm]`) |
 | bws | the vault password and the restore secrets | 2.1.0, as in `host/README.md` |
 | python3 with PyYAML | `just check` and `just check-selftest` | any recent 3.x. **`check.sh` fails closed without PyYAML:** the structure check exits non-zero rather than being skipped |
@@ -107,8 +109,8 @@ first contact over the LAN is a risk you take knowingly.
 ## Restore to disk
 
 `just restore-list`, `restore-dry-run` and `restore` install restic from the distro
-apt repo (role `restic_restore`, pinned in `restic_apt_version`, a `TODO(rock)`
-until you set it) and restore a Backblaze B2 snapshot in place. They start
+apt repo (role `restic_restore`, `state: latest`, with an assert that the
+installed binary is >= 0.17.0) and restore a Backblaze B2 snapshot in place. They start
 nothing and need neither Tailscale nor the infrastructure join. Four Bitwarden
 secrets are read at run time (names in `restic_secret_names`, placeholders you
 create or change): the repository string, the B2 keyID, the B2 applicationKey and
@@ -119,12 +121,45 @@ guards and verify steps are in
 Host restic sits next to Backrest only so a restore can run before Backrest
 exists. Backrest stays the Docker SOP for scheduled backups.
 
+## Docker Engine major hold
+
+`docker_engine` installs `docker-ce`, `docker-ce-cli`, `containerd.io`,
+`docker-buildx-plugin` and `docker-compose-plugin` from Docker's apt repo, as
+latest within the hold below. Compose *image* digests in the stacks are
+unchanged.
+
+`docker_engine_major` in `inventory/group_vars/docker_hosts.yml` is a single
+integer, marked `TODO(rock)` until you set it. The role fails closed if it is
+unset or not an integer. Do not guess it. Confirm it on a node with:
+
+```
+docker version
+```
+
+Use the **Server Version** major (the number before the first dot, for example
+`28` from `28.x.y`). Moving to a new major is that one variable. The role
+rewrites `/etc/apt/preferences.d/docker-ce-major` on every run from the
+current value, so changing the variable and re-running the role is enough;
+do not edit the pin file by hand.
+
+The pin file holds only `docker-ce` and `docker-ce-cli` to `Pin: version
+5:<major>.*` at priority 1001, and pins every other version of those two
+packages at priority -1, so both `apt upgrade` and unattended-upgrades stay
+inside the major. `containerd.io`, `docker-compose-plugin` and
+`docker-buildx-plugin` do not use Docker Engine's `5:<major>` epoch scheme
+(they have their own version lines, with no `5:` epoch), so they are left
+unpinned and install as latest from the same repo.
+
+The role prints the installed `docker-ce`, `containerd.io` and
+`docker-compose-plugin` versions after install (no secrets). The restore
+role prints the installed restic version the same way.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `ansible.cfg`, `.yamllint`, `.ansible-lint` | settings (no log file, no fact cache, host keys checked, pipelining on) |
-| `inventory/` | aliases only; group_vars carry pins and path lists; the vault file is gitignored |
+| `inventory/` | aliases only; group_vars carry the Docker major hold, path lists and other settings; the vault file is gitignored |
 | `site.yml`, `playbooks/` | `site.yml` imports base, docker, host; `finalize.yml`, `nfs-enable.yml` and `restore.yml` are separate on purpose |
 | `roles/` | one role per concern; every role that touches a node is reached through a play that starts with `secret_preflight` |
 | `scripts/` | `bws-get.sh`, `vault-pass.sh`, `check.sh`, `check_structure.py`, `check-selftest.sh` |

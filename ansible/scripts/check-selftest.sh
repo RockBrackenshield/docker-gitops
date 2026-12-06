@@ -448,6 +448,58 @@ p.write_text(t2)
 EOF
 expect_fail "B1 raw loops instead of cleaned lists" "cleaned list is required"
 
+
+# Version policy (Docker major hold, unpinned restic).
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/inventory/group_vars/docker_hosts.yml")
+t = p.read_text()
+p.write_text(t + "\ndocker_engine_versions:\n  docker-ce: \"1.0\"\n")
+EOF
+expect_fail "old docker_engine_versions dict returns" "old exact-version vars must stay gone"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/inventory/group_vars/docker_hosts.yml")
+t = p.read_text()
+p.write_text(t + "\nrestic_apt_version: \"0.18.0-1\"\n")
+EOF
+expect_fail "old restic_apt_version returns" "old exact-version vars must stay gone"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1], "ansible/inventory/group_vars/docker_hosts.yml")
+t = p.read_text()
+t2, n = re.subn(r"^docker_engine_major:.*\n", "", t, count=1, flags=re.M)
+if n != 1:
+    raise SystemExit("failed to drop docker_engine_major")
+p.write_text(t2)
+EOF
+expect_fail "docker_engine_major missing" "docker_engine_major is missing"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+t2 = t.replace("Pin: version 5:", "Pin: version 0:")
+if t2 == t:
+    raise SystemExit("failed to break the pin line")
+p.write_text(t2)
+EOF
+expect_fail "docker pin line not 5:<major>" "apt preferences file with Pin: version 5:"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/main.yml")
+t = p.read_text()
+needle = "    name: restic\n    state: latest\n"
+if needle not in t:
+    raise SystemExit("restic state: latest task not found")
+t2 = t.replace(needle, "    name: restic\n    state: present\n", 1)
+p.write_text(t2)
+EOF
+expect_fail "restic install not latest" "restic_restore must install restic with state: latest"
+
 reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
 out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {
   if grep -qF "PyYAML is required" <<<"$out"; then echo "ok    PyYAML missing fails closed"; pass=$((pass + 1))
