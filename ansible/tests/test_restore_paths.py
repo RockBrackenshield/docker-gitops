@@ -78,6 +78,10 @@ def parent_include_allowed(path: str, excludes: list[str], used_excludes: list[s
     return all(e in used_excludes for e in excludes_beneath(path, excludes))
 
 
+def relative_excludes(path: str, excludes: list[str]) -> list[str]:
+    return ["--exclude=" + e[len(path):] for e in excludes_beneath(path, excludes)]
+
+
 # The four bypasses Malis listed for B1, plus /srv/./ which Cleans to /srv.
 B1_EVASIONS = [
     "/srv/homelab/./tailscale/state",
@@ -153,6 +157,15 @@ class RestorePaths(unittest.TestCase):
         self.assertNotIn("/srv/romm/db", used)
         self.assertFalse(parent_include_allowed("/srv/homelab", cleaned_ex, []))
         self.assertFalse(parent_include_allowed("/srv/homelab/tailscale", cleaned_ex, used))
+
+    def test_relative_excludes_for_snapshot_subfolder(self):
+        cleaned_ex = [self.fn["clean"](e) for e in self.excludes]
+        self.assertEqual(
+            set(relative_excludes("/srv/homelab", cleaned_ex)),
+            {"--exclude=/tailscale", "--exclude=/dockhand", "--exclude=/paperless/consume"},
+        )
+        self.assertEqual(relative_excludes("/srv/romm/dump", cleaned_ex), [])
+        self.assertEqual(relative_excludes("/srv/romm", cleaned_ex), ["--exclude=/db"])
 
     def test_romm_dump_is_allowed_and_romm_parent_is_refused_without_db_exclude(self):
         cleaned_ex = [self.fn["clean"](e) for e in self.excludes]

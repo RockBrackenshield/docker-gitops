@@ -124,9 +124,11 @@ guards and verify steps are in
 
 Host restic sits next to Backrest only so a restore can run before Backrest
 exists. Backrest stays the Docker SOP for scheduled backups. On core the
-default restore set is `/srv/homelab` plus `/srv/romm/dump`. RomM's database
-comes back by importing that dump after the stack is up, which Rock does
-by hand. restic, run as root, restores owner and modes from the snapshot
+default restore set is `/srv/homelab` plus `/srv/romm/dump`. Each path is
+restored with the `snapshot:subfolder` form and `--exclude` only, relative
+to that path (restic refuses `--include` and `--exclude` together). RomM's
+database comes back by importing that dump after the stack is up, which
+Rock does by hand. restic, run as root, restores owner and modes from the snapshot
 (the role does not pass `--no-metadata`). The role does not create
 `/srv/romm`; `host_dirs` and `host/core/user-data` already create
 `/srv/romm/dump` (and `/srv/romm/db`) as root:root `0755` before restore.

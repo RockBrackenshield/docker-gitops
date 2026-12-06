@@ -69,7 +69,9 @@
   when: restic_restore_space_check | bool
 
 - name: Assert the whole snapshot fits with a margin
-  # Conservative: restic_restore_stats is the whole snapshot, not only the included paths.
+  # Conservative: restic_restore_stats is the whole snapshot, not only the
+  # per-include targets (still under /srv). The new snapshot:subfolder runs
+  # do not change this check.
   ansible.builtin.assert:
     that:
       - restic_restore_stats.rc == 0
@@ -85,15 +87,45 @@
     quiet: true
   when: restic_restore_space_check | bool
 
+# One restic run per include. snapshot:subfolder plus --target at that
+# path; excludes only, relative to the include (v0.18.0 docs: a subfolder
+# restore anchors filter locations at the subfolder root; restic Fatal if
+# --include and --exclude are combined).
+- name: Initialize the per-include restic argv list
+  ansible.builtin.set_fact:
+    restic_restore_commands: []
+
+- name: Build one restic argv per include
+  ansible.builtin.set_fact:
+    restic_restore_commands: "{{ restic_restore_commands + [{'path': item, 'argv': [restic_restore_wrapper, 'restore', restic_restore_snapshot ~ ':' ~ item, '--target', item, '--overwrite', 'never', '--no-cache', '--no-lock'] + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else []) + (restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item | regex_escape), '--exclude=') | list)}] }}"
+  loop: "{{ restic_restore_paths_clean }}"
+
+- name: Assert every required exclude for each include appears in its argv
+  # Recomputed from the hard-exclude list, not from the list used to build
+  # the argv, so a dropped --exclude fails here.
+  ansible.builtin.assert:
+    that:
+      - item.argv[2] == (restic_restore_snapshot ~ ':' ~ item.path)
+      - item.argv[3] == '--target'
+      - item.argv[4] == item.path
+      - item.argv | select('match', '^--include') | list | length == 0
+      - (restic_hard_excludes_clean | select('match', '^' ~ (item.path | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item.path | regex_escape), '--exclude=') | list | difference(item.argv)) | length == 0
+    fail_msg: >-
+      The argv for {{ item.path }} is missing a required relative --exclude
+      (or uses --include). Every hard exclude under this include must appear
+      as --exclude=<path relative to the include>.
+    quiet: true
+  loop: "{{ restic_restore_commands }}"
+  loop_control:
+    label: "{{ item.path }}"
+
 - name: Restore (dry run lists what would change; a real run writes to disk)
   ansible.builtin.command:
-    argv: >-
-      {{ [restic_restore_wrapper, 'restore', restic_restore_snapshot, '--target', '/', '--overwrite', 'never',
-      '--no-cache', '--no-lock']
-      + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else [])
-      + (restic_restore_paths_clean | map('regex_replace', '^', '--include=') | list)
-      + (restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=') | list) }}
+    argv: "{{ item.argv }}"
     stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
+  loop: "{{ restic_restore_commands }}"
+  loop_control:
+    label: "{{ item.path }}"
   register: restic_restore_run
   no_log: true
   changed_when: restic_restore_mode == 'restore'
@@ -101,12 +133,14 @@
 
 - name: Assert restic succeeded
   ansible.builtin.assert:
-    that: restic_restore_run.rc == 0
+    that: item.rc == 0
     fail_msg: >-
-      restic restore failed (rc {{ restic_restore_run.rc }}). Stderr is omitted because restic can
+      restic restore failed (rc {{ item.rc }}). Stderr is omitted because restic can
       print the repository URL; rerun by hand for detail.
     quiet: true
+  loop: "{{ restic_restore_run.results }}"
 
 - name: Show the end of restic's output
   ansible.builtin.debug:
-    msg: "{{ restic_restore_run.stdout_lines[-15:] }}"
+    msg: "{{ item.stdout_lines[-15:] }}"
+  loop: "{{ restic_restore_run.results }}"

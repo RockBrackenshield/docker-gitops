@@ -24,11 +24,14 @@
 #
 # WHAT RUNS: `list` shows snapshots. `dry-run` and `restore` first read the
 # snapshot's restore size and compare it with free space (two bws prompts unless
-# BWS_ACCESS_TOKEN is exported). Restore is in place (--target /, with one
-# --include per path in restic_restore_paths and --exclude for every hard
-# exclude that sits under an include), --overwrite never, a specific
-# snapshot id only, and refuses a target that already holds files unless
-# restic_restore_force is true.
+# BWS_ACCESS_TOKEN is exported). Restore runs once per path in
+# restic_restore_paths, in snapshot:subfolder form (restic v0.18.0 docs:
+# filters are anchored at the subfolder root). restic refuses --include and
+# --exclude together, so each run uses excludes only, relative to that
+# include (for example restore <id>:/srv/homelab --target /srv/homelab
+# --exclude=/tailscale). --overwrite never, a specific snapshot id only,
+# and refuses a target that already holds files unless restic_restore_force
+# is true.
 #
 # WHAT BOOTSTRAP LEAVES ALONE (docs/runbooks/backrest-backup-restore.md Part E):
 # host/bootstrap.sh starts Tailscale and Dockhand on the infrastructure node.

@@ -630,12 +630,45 @@ reset; python3 - "$work" <<'EOF'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
 t = p.read_text()
-needle = "      + (restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=') | list) }}\n"
+needle = "restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item | regex_escape), '--exclude=') | list"
 if needle not in t:
-    raise SystemExit("--exclude argv not found")
-p.write_text(t.replace(needle, "      }}\n", 1))
+    raise SystemExit("exclude map not found")
+p.write_text(t.replace(needle, "restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item | regex_escape), '--exclude=') | reject('equalto', '--exclude=/tailscale') | list", 1))
 EOF
-expect_fail "restore drops under-include --exclude" "restore must pass cleaned under-include excludes as --exclude"
+expect_fail "restore drops one required exclude" "argv must add excludes from the hard-exclude list"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+needle = '  loop: "{{ restic_restore_commands }}"\n  loop_control:\n    label: "{{ item.path }}"\n  register: restic_restore_run\n'
+if needle not in t:
+    raise SystemExit("restore loop not found")
+p.write_text(t.replace(needle, '  loop: "{{ restic_restore_commands[:0] }}"\n  loop_control:\n    label: "{{ item.path }}"\n  register: restic_restore_run\n', 1))
+EOF
+expect_fail "restore command loop sliced empty" "restore must loop restic_restore_commands unchanged"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+needle = '    argv: "{{ item.argv }}"\n'
+if needle not in t:
+    raise SystemExit("item.argv not found")
+p.write_text(t.replace(needle, "    argv: >-\n      {{ [restic_restore_wrapper, 'restore', restic_restore_snapshot, '--target', '/', '--overwrite', 'never', '--no-cache', '--no-lock'] + (restic_restore_paths_clean | map('regex_replace', '^', '--include=') | list) + (restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=') | list) }}\n", 1))
+EOF
+expect_fail "restore reverts to --include plus --exclude" "restore must not pass --include"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+needle = '    argv: "{{ item.argv }}"\n'
+if needle not in t:
+    raise SystemExit("item.argv not found")
+p.write_text(t.replace(needle, "    argv: >-\n      {{ [restic_restore_wrapper, 'restore', restic_restore_snapshot ~ ':' ~ item.path, '--target', item.path, '--overwrite', 'never', '--no-cache', '--no-lock'] }}\n", 1))
+EOF
+expect_fail "restore task builds its own argv" "restore command must use item.argv unchanged"
 
 reset; python3 - "$work" <<'EOF'
 import pathlib, sys

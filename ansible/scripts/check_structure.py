@@ -137,7 +137,9 @@ ALLOWED_PIPE_REGISTERS = frozenset({
 ALLOWED_REG_AFTER = re.compile(
     r"^\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
     r"|^\['(?:rc|stdout|stdout_lines|stderr|stderr_lines)'\]"
-    r'|^\[\"(?:rc|stdout|stdout_lines|stderr|stderr_lines)\"\]'
+    r'|^\["(?:rc|stdout|stdout_lines|stderr|stderr_lines)"\]'
+    r"|^\.results(?:\s|\}\}|$|,|\|)"
+    r"|^\.results\[\d+\]\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
 )
 
 
@@ -596,8 +598,11 @@ if "docker_engine_pin_file: /etc/apt/preferences.d/docker-ce-major" not in docke
     err("docker_engine", "pin-file dest name must be /etc/apt/preferences.d/docker-ce-major")
 
 restore_text = restore_yml.read_text() if restore_yml.is_file() else ""
-# Ancestor assert must require rc == 0 and stdout ok.
-if "item.rc == 0" not in restore_text:
+# Ancestor assert must require rc == 0 and stdout ok, together
+# (a later restic-success assert also uses item.rc == 0).
+if "item.rc == 0" not in restore_text or not re.search(
+    r"item\.rc == 0\n\s+- item\.stdout \| trim == 'ok'", restore_text
+):
     err("restic_restore", "ancestor assert must check rc")
 if "item.stdout | trim == 'ok'" not in restore_text:
     err("restic_restore", "ancestor assert must require stdout ok")
@@ -645,14 +650,36 @@ for pth, ds in docs.items():
 # is, or sits inside, a hard exclude is still refused.
 if "restic_restore_excludes_used_clean" not in main_text:
     err("restic_restore", "must compute restic_restore_excludes_used_clean")
-if "restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=')" not in restore_text:
-    err("restic_restore", "restore must pass cleaned under-include excludes as --exclude")
-if "restic_restore_paths_clean | map('regex_replace', '^', '--include=')" not in restore_text:
-    err("restic_restore", "restore must pass cleaned includes as --include")
-if "difference(restic_restore_excludes_used_clean)" not in main_text:
-    err("restic_restore", "must assert every under-include exclude is in the used-clean list")
 if "select('match', '^' ~ (item | regex_escape) ~ '(/|$)')" not in main_text:
     err("restic_restore", "must refuse an include that is or sits inside a hard exclude")
+
+# B2: one argv per include in a set_fact; the command uses that fact
+# unchanged. restic refuses --include and --exclude together, so the
+# role uses snapshot:subfolder plus relative --exclude only.
+EXCLUDE_MAP = (
+    "restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') "
+    "| map('regex_replace', '^' ~ (item | regex_escape), '--exclude=') | list"
+)
+EXCLUDE_ASSERT = (
+    "restic_hard_excludes_clean | select('match', '^' ~ (item.path | regex_escape) ~ '/') "
+    "| map('regex_replace', '^' ~ (item.path | regex_escape), '--exclude=') "
+    "| list | difference(item.argv)"
+)
+if EXCLUDE_MAP not in restore_text:
+    err("restic_restore", "argv must add excludes from the hard-exclude list")
+if EXCLUDE_ASSERT not in restore_text:
+    err("restic_restore", "must assert every required exclude appears in the argv")
+if '{{ item.argv }}' not in restore_text or not re.search(
+    r'argv:\s*"\{\{\s*item\.argv\s*\}\}"', restore_text
+):
+    err("restic_restore", "restore command must use item.argv unchanged")
+if 'loop: "{{ restic_restore_commands }}"' not in restore_text:
+    err("restic_restore", "restore must loop restic_restore_commands unchanged")
+if re.search(r'loop:\s*"\{\{\s*restic_restore_commands\s*\[', restore_text):
+    err("restic_restore", "restore must loop restic_restore_commands unchanged")
+if re.search(r"""(?:--include=|['\"]--include['\"]|map\([^\n]*'--include=')""", restore_text):
+    err("restic_restore", "restore must not pass --include")
+
 
 # Route A: normal install is present; latest only when docker_engine_upgrade.
 if "docker_engine_upgrade: false" not in docker_def:
