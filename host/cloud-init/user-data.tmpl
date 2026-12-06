@@ -1,0 +1,32 @@
+#cloud-config
+# Minimal cloud-init user-data for the docker-gitops nodes
+# (Raspberry Pi OS Lite 64-bit, Trixie).
+#
+# Rendered by host/cloud-init/render.py into the gitignored .out/NODE/ and
+# copied to the card with `just stage NODE MOUNT`. Never commit a
+# rendered copy.
+#
+# It does only what Ansible needs to reach the node: the hostname, one admin
+# user with an SSH public key, the network (network-config.tmpl), and the
+# Python that Ansible's modules use. Everything else is in ansible/
+# (`just first-run HOST`). The full standalone files in host/NODE/user-data
+# stay as the path without Ansible.
+#
+# No credentials, hashes or Wi-Fi keys here or in network-config, ever.
+# The NOPASSWD sudo rule is for first boot only; `just finalize HOST`
+# replaces it.
+hostname: @NODE@
+manage_etc_hosts: true
+enable_ssh: true            # Raspberry Pi OS cloud-init extension
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: @ADMIN_USER@
+    groups: [sudo, adm]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - "@SSH_PUBLIC_KEY@"
+package_update: true
+packages: [python3, python3-apt, sudo]

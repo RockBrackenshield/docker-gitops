@@ -193,3 +193,7 @@ ENV/
 *.orig
 *.rej
 *.bak
+
+# Rendered cloud-init files and card backups (just render / just stage).
+# They hold the admin user and SSH key: never commit them.
+.out/
