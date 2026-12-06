@@ -53,36 +53,47 @@
       - restic_restore_mode == 'list' or restic_restore_snapshot is match('^[0-9a-f]{8,64}$')
       - restic_restore_mode != 'restore' or restic_restore_confirm == restic_restore_snapshot
       - restic_restore_paths | length > 0
-      - restic_restore_paths | reject('match', '^/srv/[A-Za-z0-9._/-]+$') | list | length == 0
-      - restic_restore_paths | select('search', '[.][.]') | list | length == 0
+      # B1: reject ".", ".." and empty segments so /./, // and /srv/. cannot
+      # reach restic. Ansible's match test is Python re.match (ansible-core
+      # 2.15.0 plugins/test/core.py); regex_search is re.search (plugins/filter/
+      # core.py). Both accept the lookahead.
+      - restic_restore_paths | reject('match', '^/srv(/(?!\.\.?(/|$))[A-Za-z0-9._-]+)+$') | list | length == 0
       - restic_hard_excludes | length > 0
     fail_msg: >-
       restic_restore preconditions failed. restic_apt_version must be set from
       the TODO in inventory/group_vars/docker_hosts.yml (X.Y.Z-debianrev); a
       dry-run or restore needs a hex snapshot id (never 'latest'); a restore
       also needs restic_restore_confirm equal to that id; restic_restore_paths
-      must be absolute paths under /srv without '..'; --check is not supported.
+      must be absolute paths under /srv with no '.', '..' or empty segments;
+      --check is not supported.
     quiet: true
+
+# restic runs includes through Go filepath.Clean, so overlap checks must use
+# the same lexical clean on both sides (filter restic_restore_clean_path).
+- name: Normalize restore and exclude paths (Go filepath.Clean)
+  ansible.builtin.set_fact:
+    restic_restore_paths_clean: "{{ restic_restore_paths | map('restic_restore_clean_path') | list }}"
+    restic_hard_excludes_clean: "{{ restic_hard_excludes | map('restic_restore_clean_path') | list }}"
 
 - name: Assert no restore path is, is inside, or contains a hard-excluded path
   ansible.builtin.assert:
     that:
-      - restic_restore_paths | select('match', '^' ~ (item | regex_escape) ~ '(/|$)') | list | length == 0
-      - restic_hard_excludes | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
+      - restic_restore_paths_clean | select('match', '^' ~ (item | regex_escape) ~ '(/|$)') | list | length == 0
+      - restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
     fail_msg: >-
       {{ item }} overlaps a restic_hard_excludes entry (Tailscale state,
       Dockhand data, Backrest cache/tmp/secrets, Paperless consume and
       databases, RomM live database).
     quiet: true
-  loop: "{{ restic_hard_excludes }}"
+  loop: "{{ restic_hard_excludes_clean }}"
 
 - name: Assert no hard exclude sits inside a restore path
   ansible.builtin.assert:
     that:
-      - restic_hard_excludes | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
+      - restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
     fail_msg: "{{ item }} contains a hard-excluded path; list the narrower subpaths instead."
     quiet: true
-  loop: "{{ restic_restore_paths }}"
+  loop: "{{ restic_restore_paths_clean }}"
 
 - name: Install restic from the distro repo (exact version, no recommended packages)
   ansible.builtin.apt:

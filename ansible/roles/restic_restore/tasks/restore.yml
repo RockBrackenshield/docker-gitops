@@ -4,7 +4,7 @@
   # Prints a number only, so no file names reach the output.
   ansible.builtin.command:
     argv: [/bin/sh, -c, 'find "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null | wc -l', sh, "{{ item }}"]
-  loop: "{{ restic_restore_paths }}"
+  loop: "{{ restic_restore_paths_clean }}"
   register: restic_restore_target_scan
   changed_when: false
   when: restic_restore_mode == 'restore'
@@ -62,7 +62,7 @@
       {{ [restic_restore_wrapper, 'restore', restic_restore_snapshot, '--target', '/', '--overwrite', 'never',
       '--no-cache', '--no-lock']
       + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else [])
-      + (restic_restore_paths | map('regex_replace', '^', '--include=') | list) }}
+      + (restic_restore_paths_clean | map('regex_replace', '^', '--include=') | list) }}
     stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
   register: restic_restore_run
   no_log: true
