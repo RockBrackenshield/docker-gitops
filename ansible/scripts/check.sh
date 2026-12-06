@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # check.sh: local structure and drift checks for ansible/ (`just check`).
-# Plain bash/grep; runs on the workstation or in review. Touches no node.
+# Bash and grep, plus check_structure.py (python3 and PyYAML). Runs on the
+# workstation or in review. Touches no node. Without PyYAML the structure
+# check fails, so this script fails closed instead of skipping it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."   # repo root
 fail=0
@@ -8,7 +10,7 @@ bad() { echo "check: $*" >&2; fail=1; }
 
 # grep the ansible tree, ignoring comment lines
 agrep() { grep -rnE --include='*.yml' --include='*.yaml' --include='*.j2' --include='*.cfg' --include='*.sh' "$1" ansible/ \
-  | grep -v '^ansible/scripts/check\.sh:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true; }
+  | grep -vE '^ansible/scripts/check[^:]*:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true; }
 
 # 1. Start nothing: no docker/compose commands, no community.docker.
 hits=$(agrep '(\bdocker[[:space:]]+(compose|run|start|network|exec|pull|up)\b|community\.docker|docker_compose|docker_container)')
@@ -16,7 +18,7 @@ hits=$(agrep '(\bdocker[[:space:]]+(compose|run|start|network|exec|pull|up)\b|co
 
 # 2. Hard constraints: no su become, no async, no shadow reads, no cached
 #    facts, no SSH passwords, no addresses, no host-key bypass, no log file.
-for pat in 'become_method[[:space:]]*[:=][[:space:]]*su\b' '^[[:space:]]*async[[:space:]]*:' '^[[:space:]]*poll[[:space:]]*:' \
+for pat in 'become_method[[:space:]]*[:=][[:space:]]*["'"'"']?su\b' '^[[:space:]]*async[[:space:]]*:' '^[[:space:]]*poll[[:space:]]*:' \
            'getent[[:space:]]+shadow|database:[[:space:]]*shadow|/etc/shadow' 'cacheable' 'ansible_(ssh_)?pass(word)?\b' \
            'ansible_host[[:space:]]*:' 'StrictHostKeyChecking|accept-new' '^[[:space:]]*log_path' 'callbacks_enabled'; do
   hits=$(agrep "$pat")
@@ -69,115 +71,20 @@ for node in infrastructure core; do
 done
 
 
-# 8. F1/R2: no default() or | d() in ansible YAML/Jinja. An undefined
-#    value must fail, not pass. Comments are ignored.
-hits=$(grep -RInE --include='*.yml' --include='*.yaml' --include='*.j2' 'default\(|\|\s*d\(' ansible/ \
+# 8. F1/R2: no default() or | d() in ansible YAML/Jinja, with or without a
+#    space before the parenthesis. An undefined value must fail, not pass.
+#    Comment lines are ignored.
+hits=$(grep -RInE --include='*.yml' --include='*.yaml' --include='*.j2' 'default[[:space:]]*\(|\|[[:space:]]*d[[:space:]]*\(' ansible/ \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$hits" ] || bad "ansible/ uses default() or | d(); an undefined value would pass:"$'\n'"$hits"
 
-# 9. R2: every become play (including the ansible.cfg default) lists
-#    secret_preflight first. Follows site.yml import_playbook plus the
-#    playbooks/ tree (finalize, nfs-enable, and any later restore play).
-python3 -c '
-import configparser, pathlib, sys
-import yaml
+# 9. Connection and become pins are variables set in one file only; the
+#    justfile must not override them with -e either.
+hits=$(grep -nE 'ansible_(become_method|connection|pipelining|ssh_pipelining)' justfile | grep -vE '^[0-9]+:[[:space:]]*#' || true)
+[ -z "$hits" ] || bad "justfile touches a pinned connection/become variable:"$'\n'"$hits"
 
-root = pathlib.Path("ansible")
-cfg = configparser.ConfigParser()
-cfg.read(root / "ansible.cfg")
-default_become = cfg.getboolean("privilege_escalation", "become", fallback=False)
-
-def load_plays(path):
-    data = yaml.safe_load(path.read_text())
-    if data is None:
-        return []
-    if isinstance(data, list):
-        return data
-    if isinstance(data, dict):
-        return [data]
-    raise TypeError("%s: unexpected YAML type %s" % (path, type(data).__name__))
-
-def role_name(item):
-    if isinstance(item, str):
-        return item
-    if isinstance(item, dict):
-        return item.get("role") or item.get("name")
-    return None
-
-def import_role_name(task):
-    if not isinstance(task, dict):
-        return None
-    for key in (
-        "ansible.builtin.import_role", "import_role",
-        "ansible.builtin.include_role", "include_role",
-    ):
-        val = task.get(key)
-        if isinstance(val, dict):
-            return val.get("name")
-        if isinstance(val, str):
-            return val
-    return None
-
-def becomes(play):
-    if "become" in play:
-        return bool(play["become"])
-    return default_become
-
-seen = set()
-queue = []
-playbooks_dir = root / "playbooks"
-queue.append(root / "site.yml")
-for pth in sorted(playbooks_dir.glob("*.yml")) + sorted(playbooks_dir.glob("*.yaml")):
-    queue.append(pth)
-
-errors = []
-while queue:
-    path = queue.pop(0)
-    path = path.resolve()
-    if path in seen:
-        continue
-    if not path.is_file():
-        errors.append("%s: playbook file is missing" % path)
-        continue
-    seen.add(path)
-    try:
-        plays = load_plays(path)
-    except Exception as exc:
-        errors.append("%s: YAML parse failed: %s" % (path, exc))
-        continue
-    for i, play in enumerate(plays, 1):
-        if not isinstance(play, dict):
-            errors.append("%s: play %d is not a mapping" % (path, i))
-            continue
-        imported = play.get("ansible.builtin.import_playbook") or play.get("import_playbook")
-        if imported:
-            queue.append((path.parent / imported).resolve())
-            continue
-        if not becomes(play):
-            continue
-        label = play.get("name") or ("play %d" % i)
-        pre = play.get("pre_tasks") or []
-        if pre:
-            errors.append("%s: %r has pre_tasks before secret_preflight" % (path, label))
-            continue
-        roles = play.get("roles")
-        if roles:
-            first = role_name(roles[0]) if roles else None
-            if first != "secret_preflight":
-                errors.append("%s: %r first role is %r, not secret_preflight" % (path, label, first))
-            continue
-        tasks = play.get("tasks") or []
-        if not tasks:
-            errors.append("%s: %r is a become play with no roles or tasks" % (path, label))
-            continue
-        first = import_role_name(tasks[0])
-        if first != "secret_preflight":
-            errors.append("%s: %r first task is %r, not import/include of secret_preflight" % (path, label, first))
-
-if errors:
-    sys.stderr.write("\n".join(errors) + "\n")
-    sys.exit(1)
-' || bad "secret_preflight is missing or not first on a become play"
+# 10. Play and secret-handling structure (needs PyYAML; see the header).
+python3 "$(dirname "$0")/check_structure.py" || bad "structure check failed (see above; PyYAML is required)"
 
 if [ "$fail" -ne 0 ]; then echo "check: FAILED" >&2; exit 1; fi
 echo "check: ok"

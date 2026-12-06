@@ -85,6 +85,11 @@ nfs-enable host: (_host host)
     @[ {{ quote(host) }} = pi-b ] || { echo "nfs-enable is for pi-b (core) only" >&2; exit 2; }
     cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/nfs-enable.yml --limit {{ quote(host) }} --ask-become-pass
 
-# Local structure and drift checks (touches no node)
+# Local structure and drift checks (touches no node). Needs python3 and PyYAML:
+# without PyYAML it fails instead of skipping the structure checks.
 check:
     bash {{ quote(ansible_dir / "scripts/check.sh") }}
+
+# Proves the checks above catch injected failures (works on a scratch copy)
+check-selftest:
+    bash {{ quote(ansible_dir / "scripts/check-selftest.sh") }}

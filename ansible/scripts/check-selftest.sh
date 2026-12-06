@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# check-selftest.sh: proves check.sh catches what it claims to. It copies the
+# tree to a scratch directory, injects one failure at a time, and requires
+# check.sh to fail with the expected message. Touches only the scratch copy.
+# Needs python3 and PyYAML, like check.sh. Run by `just check-selftest`.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+pristine=$(mktemp -d)
+work=$(mktemp -d)
+trap 'rm -rf "$pristine" "$work"' EXIT
+cp -a ansible host justfile "$pristine"/
+find "$pristine" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+pass=0 failed=0
+run_check() { (cd "$work" && bash ansible/scripts/check.sh 2>&1) || true; }
+reset() { rm -rf "$work"; mkdir -p "$work"; cp -a "$pristine"/. "$work"/; }
+
+expect_fail() {   # name, expected substring; the mutation was already applied to $work
+  local name=$1 want=$2 out
+  out=$(cd "$work" && bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  $name: check.sh passed"; failed=$((failed + 1)); return; }
+  if grep -qF -- "$want" <<<"$out"; then echo "ok    $name"; pass=$((pass + 1))
+  else echo "FAIL  $name: no message containing [$want]"; sed 's/^/        /' <<<"$out"; failed=$((failed + 1)); fi
+}
+
+reset
+if out=$(cd "$work" && bash ansible/scripts/check.sh 2>&1); then echo "ok    baseline passes"; pass=$((pass + 1))
+else echo "FAIL  baseline"; echo "$out"; failed=$((failed + 1)); fi
+
+play() {   # file, then the play YAML on stdin
+  mkdir -p "$work/$(dirname "$1")"; cat >"$work/$1"
+}
+
+reset; python3 - "$work" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "ansible/playbooks/base.yml"); t = p.read_text()
+p.write_text(t.replace("    - secret_preflight\n    - common\n", "    - common\n    - secret_preflight\n"))
+EOF
+expect_fail "P1 preflight not first" "first role entry must be a bare secret_preflight"
+
+reset; python3 - "$work" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "ansible/playbooks/docker.yml"); t = p.read_text()
+p.write_text(t.replace("    - secret_preflight\n", "    - role: secret_preflight\n      when: false\n"))
+EOF
+expect_fail "P1 first role carries a when" "first role entry must be a bare secret_preflight"
+
+reset; python3 - "$work" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "ansible/playbooks/docker.yml"); t = p.read_text()
+p.write_text(t.replace("    - secret_preflight\n", "    - role: secret_preflight\n      tags: [never]\n"))
+EOF
+expect_fail "P1 first role carries tags" "first role entry must be a bare secret_preflight"
+
+reset; python3 - "$work" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "ansible/playbooks/nfs-enable.yml"); t = p.read_text()
+p.write_text(t.replace("        name: secret_preflight\n", "        name: secret_preflight\n      when: false\n"))
+EOF
+expect_fail "P1 task-only play: preflight import has a when" "first task must be a bare import_role"
+
+reset; play ansible/playbooks/extra.yml <<'EOF'
+- name: Task-level become only
+  hosts: docker_hosts
+  become: false
+  tasks:
+    - name: Do something as root
+      become: true
+      ansible.builtin.command: id
+      changed_when: false
+EOF
+expect_fail "P1 task-level become: true (play become false)" "first task must be a bare import_role"
+
+reset; play ansible/playbooks/extra.yml <<'EOF'
+- name: Become inside a block's rescue
+  hosts: docker_hosts
+  become: false
+  tasks:
+    - name: Wrapper
+      block:
+        - name: Harmless
+          ansible.builtin.debug:
+            msg: hi
+      rescue:
+        - name: Root in rescue
+          become: true
+          ansible.builtin.command: id
+          changed_when: false
+EOF
+expect_fail "P1 become in a rescue member" "first task must be a bare import_role"
+
+reset; play ansible/misc/orphan.yml <<'EOF'
+- name: Nothing imports this file
+  hosts: docker_hosts
+  roles:
+    - common
+EOF
+expect_fail "P2 unimported play file is scanned" "first role entry must be a bare secret_preflight"
+
+reset; play ansible/playbooks/extra.yml <<'EOF'
+- name: Bad import
+  ansible.builtin.import_playbook: does-not-exist.yml
+EOF
+expect_fail "P2 import must resolve" "does not resolve to a file"
+
+reset; printf '\nansible_become_method: sudo\n' >>"$work/ansible/inventory/host_vars/pi-a.yml"
+expect_fail "P3 pin set in host_vars" "is set outside the top level of"
+
+reset; printf 'ansible_pipelining: false\n' >>"$work/ansible/roles/common/defaults/main.yml"
+expect_fail "P3 pin set in role defaults" "is set outside the top level of"
+
+reset; play ansible/playbooks/extra.yml <<'EOF'
+- name: Play vars
+  hosts: docker_hosts
+  vars:
+    ansible_connection: local
+  roles:
+    - secret_preflight
+EOF
+expect_fail "P3 pin set in play vars" "is set outside the top level of"
+
+reset; python3 - "$work" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1], "justfile"); p.write_text(p.read_text() + "\n# x\nbad:\n    ansible-playbook x.yml -e ansible_ssh_pipelining=false\n")
+EOF
+expect_fail "P3 justfile -e override" "justfile touches a pinned connection/become variable"
+
+reset; printf '\nprobe: "{{ x | default (1) }}"\n' >>"$work/ansible/inventory/group_vars/all.yml"
+expect_fail "default with a space" "uses default() or | d()"
+
+reset; printf '\nprobe: "{{ x | d (1) }}"\n' >>"$work/ansible/inventory/group_vars/all.yml"
+expect_fail "| d with a space" "uses default() or | d()"
+
+reset; printf '\nprobe: "{{ x |d(1) }}"\n' >>"$work/ansible/inventory/group_vars/all.yml"
+expect_fail "|d without a space" "uses default() or | d()"
+
+reset; printf '\nprobe: "su"\nbecome_method: "su"\n' >>"$work/ansible/roles/common/defaults/main.yml"
+expect_fail "su with quotes" "forbidden pattern"
+
+reset; play ansible/roles/common/tasks/envleak.yml <<'EOF'
+- name: Env leak
+  ansible.builtin.command:
+    argv: [true]
+  environment:
+    RESTIC_PASSWORD: "{{ anything }}"
+  changed_when: false
+EOF
+expect_fail "S1 environment with a secret-named key" "environment: carries a secret-named key or value"
+
+reset; play ansible/roles/common/tasks/envleak.yml <<'EOF'
+- name: Env leak by value
+  ansible.builtin.command:
+    argv: [true]
+  environment:
+    SOMETHING: "{{ vault_app_token }}"
+  changed_when: false
+EOF
+expect_fail "S1 environment with a secret-named value" "environment: carries a secret-named key or value"
+
+reset; play ansible/roles/common/tasks/copyleak.yml <<'EOF'
+- name: Copy a secret
+  ansible.builtin.copy:
+    dest: /tmp/x
+    content: "{{ restic_password }}"
+    mode: "0600"
+EOF
+expect_fail "S1 copy content with a secret-named var" "secret-named variable in copy content"
+
+reset; play ansible/roles/common/tasks/lineleak.yml <<'EOF'
+- name: Line with a secret
+  ansible.builtin.lineinfile:
+    path: /tmp/x
+    line: "KEY={{ some_api_key }}"
+EOF
+expect_fail "S1 lineinfile with a secret-named var" "secret-named variable in lineinfile line"
+
+reset; printf 'x={{ aws_secret }}\n' >"$work/ansible/roles/ssh_hardening/templates/leak.conf.j2"
+expect_fail "S1 template with a secret-named var" "secret-named variable in a template"
+
+reset; play ansible/roles/common/tasks/bws1.yml <<'EOF'
+- name: Secret in shell
+  ansible.builtin.shell: "echo {{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  no_log: true
+EOF
+expect_fail "S2 bws helper in a shell task" "may only appear in stdin of an ansible.builtin.command task"
+
+reset; play ansible/roles/common/tasks/bws2.yml <<'EOF'
+- name: Secret without no_log
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+EOF
+expect_fail "S2 bws helper without no_log" "may only appear in stdin of an ansible.builtin.command task"
+
+reset; play ansible/roles/common/tasks/bws3.yml <<'EOF'
+- name: Secret in argv
+  ansible.builtin.command:
+    argv: [true, "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"]
+    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  no_log: true
+EOF
+expect_fail "S2 bws helper also in argv" "may only appear in stdin of an ansible.builtin.command task"
+
+reset; play ansible/roles/common/tasks/bws4.yml <<'EOF'
+- name: Secret in environment
+  ansible.builtin.command:
+    argv: [true]
+  environment:
+    X: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  no_log: true
+EOF
+expect_fail "S2 bws helper in environment" "may only appear in stdin of an ansible.builtin.command task"
+
+reset; printf '\nprobe: "{{ lookup(\x27ansible.builtin.pipe\x27, \x27x/bws-get.sh A\x27) }}"\n' >>"$work/ansible/roles/common/defaults/main.yml"
+expect_fail "S2 bws helper in role defaults" "referenced outside a valid stdin"
+
+reset; play ansible/roles/common/tasks/bws5.yml <<'EOF'
+- name: Good secret task
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  register: probe_result
+  no_log: true
+  changed_when: false
+
+- name: Print everything
+  ansible.builtin.debug:
+    var: probe_result
+EOF
+expect_fail "S3 debug var of a secret register" "debug var prints the whole register"
+
+reset; play ansible/roles/common/tasks/bws6.yml <<'EOF'
+- name: Good secret task
+  ansible.builtin.command:
+    argv: [true]
+    stdin: "{{ lookup('ansible.builtin.pipe', 'x/bws-get.sh A') }}"
+  register: probe_result
+  no_log: true
+  changed_when: false
+
+- name: Print the invocation
+  ansible.builtin.debug:
+    msg: "{{ probe_result.invocation }}"
+EOF
+expect_fail "S3 debug msg of a secret register field" "other than .rc/.stdout/.stderr"
+
+reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
+out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {
+  if grep -qF "PyYAML is required" <<<"$out"; then echo "ok    PyYAML missing fails closed"; pass=$((pass + 1))
+  else echo "FAIL  PyYAML missing: no message"; echo "$out"; failed=$((failed + 1)); fi; }
+
+echo "check-selftest: $pass ok, $failed failed"
+[ "$failed" -eq 0 ]
