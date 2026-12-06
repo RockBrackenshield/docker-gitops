@@ -51,7 +51,7 @@ Backrest runs on both nodes (`compose/infrastructure/backrest/compose.yaml`, `co
 | `/srv/homelab/paperless/{data,media,export,dump}` | core | yes | include; schedule the snapshot after the daily dump |
 | `/srv/homelab/paperless/consume` | core | yes | **exclude** (transient ingest) |
 | `/srv/homelab/romm/`, `/srv/homelab/shelfmark/` | core | yes | bind-mounted; expect them in the plan |
-| `/srv/romm/dump` | core | no | mounted into Backrest read-only; daily `mariadb-dump` files |
+| `/srv/romm/dump` | core | no | mounted into Backrest read-only; in Core's live plan (Rock, Dec 6, 2026, 7:40 AM ET) and in the Ansible restore set; daily `mariadb-dump` files |
 | `/srv/paperless/db`, `/srv/paperless/broker` | core | no | deliberately not backed up; restore Postgres from `paperless/dump` |
 | `/srv/romm/db` | core | no | live MariaDB files; not mounted into Backrest |
 | `/srv/backrest/cache`, `/srv/backrest/tmp`, `/srv/backrest/secrets` | both | no | outside `/srv/homelab` on purpose. The ntfy token file is never in a restic snapshot; Bitwarden is its backup |
@@ -202,11 +202,11 @@ The B2 application key used for this restore is **read and list only**, scoped t
 
 **In place, not staged.** Parts B-D restore into a `0700` staging directory and copy with rsync. That needs room for the data twice, and the node's SD card is about 29 GB. `just restore` writes straight to the final paths instead, and protects them differently:
 
-- it takes one explicit snapshot id (never `latest`), one `--include` per path in `restic_restore_paths` (the default is the whole `/srv/homelab` tree on both nodes, matching Backrest), and `--exclude` for every hard exclude that sits under an include;
+- it takes one explicit snapshot id (never `latest`), one `--include` per path in `restic_restore_paths` (the default is the whole `/srv/homelab` tree on both nodes, matching Backrest, plus `/srv/romm/dump` on core), and `--exclude` for every hard exclude that sits under an include;
 - it uses `--overwrite never`, so a file already on disk is never replaced;
 - it refuses a path that already holds files, unless you pass `force=true` (which then only adds missing files);
 - it compares the snapshot's restore size (the whole snapshot, so conservative) plus a 512 MB margin with free space under `/srv`, and refuses if it does not fit;
-- `restic_hard_excludes` can never be a restore target themselves. A parent include is allowed only when every hard exclude beneath it is passed as `--exclude`. Under `/srv/homelab` that is Tailscale state, Dockhand data, and Paperless `consume`. `/srv/backrest` (cache, tmp, secrets), Paperless database directories, and RomM's live database sit outside that tree and stay on the never-target list.
+- `restic_hard_excludes` can never be a restore target themselves. A parent include is allowed only when every hard exclude beneath it is passed as `--exclude`. Under `/srv/homelab` that is Tailscale state, Dockhand data, and Paperless `consume`. `/srv/backrest` (cache, tmp, secrets), Paperless database directories, and RomM's live database (`/srv/romm/db`) sit outside that tree and stay on the never-target list. `/srv/romm/dump` is a restore include on core, a sibling of `/srv/romm/db`, not a parent of it.
 
 **Order.** The repository is on the internet, so this step does not need Tailscale or the infrastructure node's join, on either node. Run it after `just finalize` (it asks for the sudo password) and before step 8, while the data directories are still empty:
 
@@ -216,7 +216,7 @@ The B2 application key used for this restore is **read and list only**, scoped t
 
 **Does bootstrap write into the restore paths?** Not file contents. `host/bootstrap.sh` starts Tailscale and Dockhand on the infrastructure node, and nothing on core (`run_bootstrap`, the `steps` arrays). Tailscale writes `/srv/homelab/tailscale/state` and Dockhand writes `/srv/homelab/dockhand/data`; both are hard-excluded and are passed as `--exclude` under the `/srv/homelab` include. The port-53 step only checks. The `accounts` step does touch directory metadata: on infrastructure it runs `install -d -o ntfy -g ntfy -m 0700` on `/srv/homelab/ntfy` and `ntfy/attachments`; on core it creates the Paperless directories, runs `chown -R` on `/srv/homelab/paperless` if that directory's owner differs from `PAPERLESS_UID:PAPERLESS_GID`, and sets modes on `data`, `media`, `export`, `dump` and `consume`. It is safe either side of the restore: the restore only refuses files (not empty directories), and bootstrap re-applies owner and mode afterwards (`chown -R` would also re-own restored Paperless files to that same ID, which is the intended owner). AdGuard, Zoraxy, ntfy and Backrest are started by Dockhand at step 8, so their directories are empty at restore time. Core's restore does not depend on the infrastructure join. UNVERIFIED: core's DNS comes from DHCP and may use the infrastructure node's AdGuard; if the restore reports it cannot resolve the repository host, fix name resolution first (the `dns_fallback` role adds Quad9 as a fallback).
 
-Then, in the existing order: recreate `/srv/backrest/secrets/ntfy-token` on both nodes before the Backrest stack is started (step 9 in the checklist, `infrastructure/README.md` §7.1); load the databases from the restored dumps (Part C for Paperless; RomM has no documented procedure); do Part D2 and the lost-card rotations in `bws-token-rotation.md` for any secret that changed after the snapshot date.
+Then, in the existing order: recreate `/srv/backrest/secrets/ntfy-token` on both nodes before the Backrest stack is started (step 9 in the checklist, `infrastructure/README.md` §7.1); load the databases from the restored dumps (Part C for Paperless; RomM's database comes back by importing `/srv/romm/dump` after the stack is up, which Rock does by hand); do Part D2 and the lost-card rotations in `bws-token-rotation.md` for any secret that changed after the snapshot date.
 
 **Verify:**
 
@@ -225,7 +225,7 @@ Then, in the existing order: recreate `/srv/backrest/secrets/ntfy-token` on both
 - `docker ps` shows only what bootstrap started (Tailscale, Dockhand on infrastructure; nothing on core).
 - The repository password and keys are not in a file on the node, in `ps`, or in shell history. The wrapper `/usr/local/sbin/homelab-restic-stdin` is gone.
 
-**The default restore set is the whole `/srv/homelab` tree** on both nodes, matching Backrest (Rock, Dec 6, 2026, 7:33 AM ET). Confirm it against each node's live Backrest plan (UNVERIFIED) and edit `restic_restore_paths` in `group_vars` before the first real restore. Paths a stack bind-mounts outside `/srv/homelab` are not in this include (see the table above and the PR body); backup scope is unchanged.
+**The default restore set is the whole `/srv/homelab` tree** on both nodes, matching Backrest (Rock, Dec 6, 2026, 7:33 AM ET), **plus `/srv/romm/dump` on core** (Rock, Dec 6, 2026, 7:40 AM ET, after he added that path to Core's Backrest plan). Confirm the rest against each node's live Backrest plan (UNVERIFIED) and edit `restic_restore_paths` in `group_vars` before the first real restore. restic, run as root, restores owner and modes from the snapshot (no `--no-metadata`). The role does not create `/srv/romm`; on the rebuild path, `host_dirs` and `host/core/user-data` already create `/srv/romm/dump` as root:root `0755`. RomM's database is not restored from `/srv/romm/db` (hard-excluded). It comes back by importing the restored dump after the stack is up, which Rock does by hand.
 
 ## Rollback
 

@@ -128,7 +128,7 @@ class RestorePaths(unittest.TestCase):
             self.assertEqual(self.fn["clean"](raw), want, raw)
 
     def test_every_default_path_is_accepted_and_already_clean(self):
-        self.assertEqual(self.defaults, ["/srv/homelab", "/srv/homelab"])
+        self.assertEqual(self.defaults, ["/srv/homelab", "/srv/homelab", "/srv/romm/dump"])
         self.assertGreater(len(self.excludes), 0)
         for p in self.defaults:
             self.assertIsNotNone(self.rx.match(p), p)
@@ -153,6 +153,21 @@ class RestorePaths(unittest.TestCase):
         self.assertNotIn("/srv/romm/db", used)
         self.assertFalse(parent_include_allowed("/srv/homelab", cleaned_ex, []))
         self.assertFalse(parent_include_allowed("/srv/homelab/tailscale", cleaned_ex, used))
+
+    def test_romm_dump_is_allowed_and_romm_parent_is_refused_without_db_exclude(self):
+        cleaned_ex = [self.fn["clean"](e) for e in self.excludes]
+        self.assertIn("/srv/romm/db", cleaned_ex)
+        dump = self.fn["clean"]("/srv/romm/dump")
+        parent = self.fn["clean"]("/srv/romm")
+        self.assertFalse(include_inside_exclude(dump, cleaned_ex))
+        self.assertTrue(parent_include_allowed(dump, cleaned_ex, []))
+        self.assertFalse(include_inside_exclude(parent, cleaned_ex))
+        self.assertEqual(excludes_beneath(parent, cleaned_ex), ["/srv/romm/db"])
+        self.assertFalse(parent_include_allowed(parent, cleaned_ex, []))
+        self.assertTrue(parent_include_allowed(parent, cleaned_ex, ["/srv/romm/db"]))
+        # Defaults include the dump, not the parent.
+        self.assertIn("/srv/romm/dump", self.defaults)
+        self.assertNotIn("/srv/romm", self.defaults)
 
     def test_parent_child_overlap(self):
         cleaned_ex = [self.fn["clean"](e) for e in self.excludes]
