@@ -199,6 +199,47 @@ class RestorePaths(unittest.TestCase):
             subprocess.run(["rm", "-rf", str(tmp)], check=False)
 
 
+    def test_ancestor_script_rejects_dotdot_slashslash_and_relative(self):
+        import subprocess
+
+        script = ROLE / "files/check-ancestors.sh"
+
+        def run(*args):
+            r = subprocess.run(
+                ["bash", str(script), *args],
+                capture_output=True, text=True, check=False,
+            )
+            return r.returncode, r.stdout.strip()
+
+        # Default ROOT is /srv; these must fail closed without walking.
+        for args in (
+            ("/srv/../etc",),
+            ("/srv/foo//bar",),
+            ("srv/foo",),
+            ("/etc/passwd",),
+            ("/srv/foo/..",),
+            ("//srv/foo",),
+        ):
+            with self.subTest(args=args):
+                rc, out = run(*args)
+                self.assertEqual(out, "undetermined", args)
+                self.assertNotEqual(rc, 0)
+
+        # Custom ROOT: still reject .. and // in the path.
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            root = tmp / "srv"
+            root.mkdir()
+            rc, out = run(str(root) + "/../x", str(root))
+            self.assertEqual(out, "undetermined")
+            self.assertNotEqual(rc, 0)
+            rc, out = run(str(root) + "/a//b", str(root))
+            self.assertEqual(out, "undetermined")
+            self.assertNotEqual(rc, 0)
+        finally:
+            subprocess.run(["rm", "-rf", str(tmp)], check=False)
+
+
 
 if __name__ == "__main__":
     unittest.main()

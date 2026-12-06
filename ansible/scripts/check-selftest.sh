@@ -420,7 +420,7 @@ reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
   ansible.builtin.debug:
     msg: "{{ lookup('password', '/tmp/pw') }}"
 EOF
-expect_fail "lookup password is banned" "lookup('password' is not allowed"
+expect_fail "lookup password is banned" "lookup/query first argument must be an allowed literal"
 
 # B1 structure reverts: pattern, filter file, raw loops.
 reset; python3 - "$work" <<'EOF'
@@ -499,6 +499,120 @@ t2 = t.replace(needle, "    name: restic\n    state: present\n", 1)
 p.write_text(t2)
 EOF
 expect_fail "restic install not latest" "restic_restore must install restic with state: latest"
+
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: collection-prefixed lookup
+  ansible.builtin.debug:
+    msg: "{{ lookup('community.general.dig', 'example') }}"
+EOF
+expect_fail "community.general lookup is refused" "lookup/query first argument must be an allowed literal"
+
+reset; play ansible/roles/common/tasks/n1.yml <<'EOF'
+- name: split plugin name
+  ansible.builtin.debug:
+    msg: "{{ lookup('ansible.builtin.' ~ 'pipe', 'true') }}"
+EOF
+expect_fail "split lookup plugin name is refused" "lookup/query first argument must be an allowed literal"
+
+# Malis follow-up mutations on the Docker pin and ancestor guards.
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+a = "      Pin: version 5:{{ docker_engine_major }}.*\n      Pin-Priority: 990\n"
+b = "      Pin: version *\n      Pin-Priority: -1\n"
+if a not in t or b not in t:
+    raise SystemExit("pin stanzas not found")
+# Swap the two Pin/Pin-Priority pairs, keep Package lines.
+t2 = t.replace(a, "@@HOLD@@", 1).replace(b, a, 1).replace("@@HOLD@@", b, 1)
+p.write_text(t2)
+EOF
+expect_fail "pin stanza order swapped" "docker pin tests failed"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+t2 = t.replace("Pin-Priority: 990", "Pin-Priority: 1", 1)
+if t2 == t:
+    raise SystemExit("failed to change priority")
+p.write_text(t2)
+EOF
+expect_fail "pin priority changed to 1" "docker pin tests failed"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+needle = "      - docker_engine_major | string is match('^[1-9][0-9]*\\Z')\n"
+if needle not in t:
+    raise SystemExit("integer assert line not found")
+p.write_text(t.replace(needle, "", 1))
+EOF
+expect_fail "integer assert deleted" "integer assert is missing"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/defaults/main.yml")
+t = p.read_text()
+t2 = t.replace(
+    "docker_engine_pin_file: /etc/apt/preferences.d/docker-ce-major",
+    "docker_engine_pin_file: /etc/apt/preferences.d/docker-engine",
+)
+if t2 == t:
+    raise SystemExit("failed to rename pin file")
+p.write_text(t2)
+EOF
+expect_fail "pin file dest renamed" "pin-file dest name must be"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+t2 = t.replace("      - item.rc == 0\n", "", 1)
+if t2 == t:
+    raise SystemExit("failed to drop rc check")
+p.write_text(t2)
+EOF
+expect_fail "ancestor assert ignores rc" "ancestor assert must check rc"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/main.yml")
+t = p.read_text()
+# The ancestor copy is the second mode: "0755" after check-ancestors.sh.
+# Flip every 0755 on those two copy tasks by targeting both, first fail is enough.
+t2 = t.replace('src: check-ancestors.sh\n        dest: "{{ restic_restore_ancestor_check }}"\n        owner: root\n        group: root\n        mode: "0755"',
+               'src: check-ancestors.sh\n        dest: "{{ restic_restore_ancestor_check }}"\n        owner: root\n        group: root\n        mode: "0777"')
+if t2 == t:
+    raise SystemExit("failed to set 0777 on ancestor copy")
+p.write_text(t2)
+EOF
+expect_fail "ancestor copy mode 0777" "script copy mode must not be world-writable"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/main.yml")
+t = p.read_text()
+t2 = t.replace('src: restic-stdin.sh\n        dest: "{{ restic_restore_wrapper }}"\n        owner: root\n        group: root\n        mode: "0755"',
+               'src: restic-stdin.sh\n        dest: "{{ restic_restore_wrapper }}"\n        owner: root\n        group: root\n        mode: "0777"')
+if t2 == t:
+    raise SystemExit("failed to set 0777 on wrapper copy")
+p.write_text(t2)
+EOF
+expect_fail "wrapper copy mode 0777" "script copy mode must not be world-writable"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/main.yml")
+t = p.read_text()
+t2 = t.replace('        - "{{ restic_restore_ancestor_check }}"\n', "", 1)
+if t2 == t:
+    raise SystemExit("failed to drop always removal")
+p.write_text(t2)
+EOF
+expect_fail "always removal of check-ancestors.sh dropped" "always: must remove check-ancestors.sh"
 
 reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
 out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {

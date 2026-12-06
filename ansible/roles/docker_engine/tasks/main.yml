@@ -1,15 +1,18 @@
 # Installs the engine only. No network, container or compose project is
 # created here or anywhere in ansible/ (`just check` enforces it).
-# docker-ce and docker-ce-cli are held to major 5:<docker_engine_major>.* by
-# an apt preferences file this role owns and rewrites. containerd.io,
-# docker-compose-plugin and docker-buildx-plugin do not use Docker Engine's
-# 5:<major> epoch scheme, so they are not in that file and install as latest
-# from the Docker apt repo.
+# The role installs exactly: docker-ce, docker-ce-cli, containerd.io,
+# docker-buildx-plugin and docker-compose-plugin. docker-ce and docker-ce-cli
+# are held to major 5:<docker_engine_major>.* by an apt preferences file this
+# role owns and rewrites. docker-ce-rootless-extras is in that file (same 5:
+# epoch, listed in docker-ce's Recommends) but is not installed:
+# install_recommends is false. containerd.io, docker-compose-plugin and
+# docker-buildx-plugin do not use the 5:<major> epoch scheme, so they are not
+# in that file and install as latest from the Docker apt repo.
 - name: Assert docker_engine_major is a single integer
   ansible.builtin.assert:
     that:
       - docker_engine_major is defined
-      - docker_engine_major | string is match('^[0-9]+$')
+      - docker_engine_major | string is match('^[1-9][0-9]*\Z')
     fail_msg: >-
       Set docker_engine_major in inventory/group_vars/docker_hosts.yml to a
       single integer (the Docker Engine major: the number before the first dot
@@ -115,8 +118,9 @@
   when: docker_repo is changed
 
 - name: Write the Docker Engine major hold (rewritten every run)
-  # 1001 on 5:<major>.* plus -1 on every other version of those two packages
-  # keeps both apt upgrade and unattended-upgrades inside the major.
+  # First specific-form record wins (apt_preferences(5)). 990 on 5:<major>.*
+  # plus -1 on every other version of these packages keeps apt upgrade and
+  # unattended-upgrades inside the major and never downgrades (P > 1000 would).
   ansible.builtin.copy:
     dest: "{{ docker_engine_pin_file }}"
     owner: root
@@ -124,14 +128,13 @@
     mode: "0644"
     content: |
       # Managed by the docker_engine role. Rewritten from docker_engine_major.
-      # docker-ce and docker-ce-cli only; see the role comment for why the
-      # other Docker packages are unpinned.
+      # Stanza order is load-bearing: the 5:<major>.* record must come first.
 
-      Package: docker-ce docker-ce-cli
+      Package: docker-ce docker-ce-cli docker-ce-rootless-extras
       Pin: version 5:{{ docker_engine_major }}.*
-      Pin-Priority: 1001
+      Pin-Priority: 990
 
-      Package: docker-ce docker-ce-cli
+      Package: docker-ce docker-ce-cli docker-ce-rootless-extras
       Pin: version *
       Pin-Priority: -1
   register: docker_pin
@@ -141,16 +144,38 @@
     update_cache: true
   when: docker_repo is changed or docker_pin is changed
 
+- name: Read the installed docker-ce version, if any
+  # Not installed is OK (fresh node). A version already above the hold
+  # must fail loudly rather than leave the node as-is without a message.
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, -f, '${Version}', docker-ce]
+  register: docker_ce_installed
+  changed_when: false
+  failed_when: false
+
+- name: Assert the installed docker-ce major is not above docker_engine_major
+  ansible.builtin.assert:
+    that:
+      - docker_ce_installed.rc != 0 or docker_ce_installed.stdout | trim | length == 0 or (docker_ce_installed.stdout | trim | regex_replace('^[0-9]+:', '')).split('.')[0] | int <= docker_engine_major | int
+    fail_msg: >-
+      Installed docker-ce is already on a newer major than docker_engine_major.
+      Refusing to continue. Set docker_engine_major to the installed major,
+      or leave this node as it is. apt will not downgrade (pin priority 990).
+    quiet: true
+
 - name: Install Docker packages (latest within the major hold)
-  # state: latest is idempotent: apt installs or upgrades to the newest
-  # version the preferences file allows, and reports no change when that
-  # version is already present. state: present would leave an older
-  # in-major package in place.
+  # Installs exactly docker-ce, docker-ce-cli, containerd.io,
+  # docker-buildx-plugin and docker-compose-plugin. state: latest is
+  # idempotent: apt installs or upgrades to the newest version the
+  # preferences file allows, and reports no change when that version is
+  # already present. install_recommends is false so docker-ce-rootless-extras
+  # is not pulled in; it is still held by the pin file if present.
   ansible.builtin.apt:
     name: "{{ docker_packages }}"
     state: latest
     update_cache: true
     cache_valid_time: 3600
+    install_recommends: false
 
 - name: Read installed Docker package versions
   ansible.builtin.command:

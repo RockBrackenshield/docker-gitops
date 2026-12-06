@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check.sh: local structure and drift checks for ansible/ (`just check`).
 # Bash and grep, plus check_structure.py (python3 and PyYAML) and the stdlib
-# path tests in ansible/tests/test_restore_paths.py. Runs on the workstation
+# path and Docker pin tests in ansible/tests/. Runs on the workstation
 # or in review. Touches no node. Without PyYAML the structure check fails, so
 # this script fails closed instead of skipping it.
 set -euo pipefail
@@ -87,8 +87,9 @@ hits=$(grep -nE 'ansible_(become_method|connection|pipelining|ssh_pipelining)' j
 # 10. Play and secret-handling structure (needs PyYAML; see the header).
 python3 "$(dirname "$0")/check_structure.py" || bad "structure check failed (see above; PyYAML is required)"
 
-# 11. B1 regression: path pattern, Clean, bypasses, default paths (stdlib only).
+# 11. B1 regression and Docker pin-file shape (stdlib only).
 python3 ansible/tests/test_restore_paths.py || bad "restore path tests failed"
+python3 ansible/tests/test_docker_pin.py || bad "docker pin tests failed"
 
 # 12. Docker major hold and unpinned restic: the old exact-version vars must
 #     stay gone; docker_engine_major and the apt preferences file must exist.

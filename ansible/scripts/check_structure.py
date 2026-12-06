@@ -33,7 +33,10 @@ Rules (Malis M3, F1, R2, re-review 3 and the commit 3 gate):
   S2  lookup/query/q of pipe is allowed only in the three restore stdin
       tasks. env is allowed only for the literal ANSIBLE_DEBUG; file is
       allowed only for the existing public-key and earlier-dropins.sh
-      uses; password is never allowed.
+      uses. The first argument of lookup/query/q must be a plain allowed
+      literal (pipe, env, file, or config, with or without the
+      ansible.builtin/legacy prefix). Collection-prefixed and split names
+      are refused.
   B1  the path pattern in restic_restore must end with \\Z, the
       clean_path filter file must exist, and loops/--include must use
       the cleaned lists.
@@ -105,12 +108,24 @@ def strings(node):
 # Fold quotes and Jinja concatenation so 'bws-' ~ 'get.sh' still reads as bws-get.sh.
 HELPER_FOLD_RE = re.compile(r"[\s'\"`~+,|\[\]()]+")
 HELPER_NAME_RE = re.compile(r"bws-get(?:[.]sh)?|vault-pass(?:[.]sh)?")
-LOOKUP_RE = re.compile(
-    r"(?:lookup|query|(?<![A-Za-z0-9_])q)"
-    r"\(\s*(['\"])(?:ansible[.](?:builtin|legacy)[.])?([A-Za-z0-9_]+)\1",
+LOOKUP_OPEN_RE = re.compile(
+    r"(?:lookup|query|(?<![A-Za-z0-9_])q)\(\s*",
     re.I,
 )
-SECRET_LOOKUP_PLUGINS = frozenset({"pipe", "env", "file", "password"})
+ALLOWED_LOOKUP_PLUGINS = {
+    "pipe": "pipe",
+    "ansible.builtin.pipe": "pipe",
+    "ansible.legacy.pipe": "pipe",
+    "env": "env",
+    "ansible.builtin.env": "env",
+    "ansible.legacy.env": "env",
+    "file": "file",
+    "ansible.builtin.file": "file",
+    "ansible.legacy.file": "file",
+    "config": "config",
+    "ansible.builtin.config": "config",
+    "ansible.legacy.config": "config",
+}
 HOSTVARS_RE = re.compile(r"(?<![A-Za-z0-9_])hostvars(?![A-Za-z0-9_])")
 BARE_VARS_RE = re.compile(r"(?<![A-Za-z0-9_])vars(?![A-Za-z0-9_])")
 RAW_PATH_LIST_RE = re.compile(
@@ -139,17 +154,29 @@ def helper_hits(s):
 
 
 def lookup_hits(s):
-    """Yield (plugin, match) for lookup/query/q of a secret-capable plugin."""
+    """Yield (kind, rest_after_first_arg) for each lookup/query/q.
+
+    kind is pipe, env, file, config, or 'disallowed'. The first argument
+    must be a plain quoted literal on the allowlist; collection-prefixed
+    or split names are refused.
+    """
     if not s:
         return
-    for m in LOOKUP_RE.finditer(s):
-        plugin = m.group(2).lower()
-        if plugin in SECRET_LOOKUP_PLUGINS:
-            yield plugin, m
+    for m in LOOKUP_OPEN_RE.finditer(s):
+        rest = s[m.end():]
+        am = re.match(r"(['\"])([^'\"]+)\1", rest)
+        if not am:
+            yield "disallowed", rest
+            continue
+        kind = ALLOWED_LOOKUP_PLUGINS.get(am.group(2).lower())
+        if kind is None:
+            yield "disallowed", rest
+            continue
+        yield kind, rest[am.end():]
 
 
 def has_pipe_lookup(s):
-    return any(plugin == "pipe" for plugin, _ in lookup_hits(s))
+    return any(kind == "pipe" for kind, _ in lookup_hits(s))
 
 
 def has_hostvars(s):
@@ -445,22 +472,23 @@ if set(pipe_sites) != ALLOWED_PIPE_REGISTERS:
 for pth, ds in docs.items():
     for d in ds:
         for s in strings(d):
-            for plugin, m in lookup_hits(s):
-                rest = s[m.end():]
-                if plugin == "pipe":
+            for kind, rest in lookup_hits(s):
+                if kind == "disallowed":
+                    err(pth, "lookup/query first argument must be an allowed literal")
+                elif kind == "pipe":
                     continue  # already handled above
-                if plugin == "env":
+                elif kind == "config":
+                    continue
+                elif kind == "env":
                     if not re.match(r"\s*,\s*(['\"])ANSIBLE_DEBUG\1", rest):
                         err(pth, "lookup('env' is only allowed for the literal ANSIBLE_DEBUG")
-                elif plugin == "file":
+                elif kind == "file":
                     ok_file = (
                         re.match(r"\s*,\s*(['\"])earlier-dropins\.sh\1", rest)
                         or re.match(r"\s*,\s*ssh_public_key_file\b", rest)
                     )
                     if not ok_file:
                         err(pth, "lookup('file' is only allowed for the public-key and earlier-dropins.sh uses")
-                elif plugin == "password":
-                    err(pth, "lookup('password' is not allowed")
 
 
 # S3: only the five allowed fields of a secret register, in any module.
@@ -554,6 +582,63 @@ for pth, ds in docs.items():
         continue
     for d in ds:
         walk_raw_paths(d, False, pth)
+
+# Docker hold and ancestor-script structure (Malis follow-up on f06d362).
+docker_tasks = ROOT / "roles" / "docker_engine" / "tasks" / "main.yml"
+docker_defaults = ROOT / "roles" / "docker_engine" / "defaults" / "main.yml"
+docker_text = docker_tasks.read_text() if docker_tasks.is_file() else ""
+docker_def = docker_defaults.read_text() if docker_defaults.is_file() else ""
+if "is match('^[1-9][0-9]*\\Z')" not in docker_text:
+    err("docker_engine", "integer assert is missing")
+if "already on a newer major than docker_engine_major" not in docker_text:
+    err("docker_engine", "above-major assert is missing")
+if "docker_engine_pin_file: /etc/apt/preferences.d/docker-ce-major" not in docker_def:
+    err("docker_engine", "pin-file dest name must be /etc/apt/preferences.d/docker-ce-major")
+
+restore_text = restore_yml.read_text() if restore_yml.is_file() else ""
+# Ancestor assert must require rc == 0 and stdout ok.
+if "item.rc == 0" not in restore_text:
+    err("restic_restore", "ancestor assert must check rc")
+if "item.stdout | trim == 'ok'" not in restore_text:
+    err("restic_restore", "ancestor assert must require stdout ok")
+
+# always: must remove the ancestor check (and the wrapper).
+always_m = re.search(r"(?ms)^  always:\n(.*)\Z", main_text)
+always_blob = always_m.group(1) if always_m else ""
+if "restic_restore_ancestor_check" not in always_blob:
+    err("restic_restore", "always: must remove check-ancestors.sh")
+if "restic_restore_wrapper" not in always_blob:
+    err("restic_restore", "always: must remove the stdin wrapper")
+
+# Script copy modes must not be world-writable (restic-stdin.sh, check-ancestors.sh).
+SCRIPT_SRCS = frozenset({"restic-stdin.sh", "check-ancestors.sh"})
+
+
+def copy_mode_world_writable(task):
+    if not isinstance(task, dict):
+        return
+    mod = module_of(task)
+    if not (mod and short(mod) == "copy"):
+        return
+    args = module_args(task, mod)
+    src = args.get("src")
+    if src not in SCRIPT_SRCS:
+        return
+    mode = str(args.get("mode") or "")
+    try:
+        world_write = bool(int(mode, 8) & 0o002)
+    except ValueError:
+        world_write = True
+    if world_write or not mode:
+        err("restic_restore", "script copy mode must not be world-writable")
+
+
+for pth, ds in docs.items():
+    if "restic_restore" not in getattr(pth, "as_posix", lambda: str(pth))():
+        continue
+    for d in ds:
+        for task in iter_tasks(d if isinstance(d, list) else [d]):
+            copy_mode_world_writable(task)
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

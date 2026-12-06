@@ -10,6 +10,22 @@ case $- in *x*) echo undetermined; exit 2 ;; esac
 p=${1-}
 root=${2:-/srv}
 [ -n "$p" ] || { echo undetermined; exit 2; }
+# Reject traversal and empty segments. Require an absolute path under ROOT
+# (default /srv). Lexical only; do not resolve the path.
+case $p in
+  *..*|*//*) echo undetermined; exit 2 ;;
+esac
+case $root in
+  *..*|*//*) echo undetermined; exit 2 ;;
+esac
+case $p in
+  /*) ;;
+  *) echo undetermined; exit 2 ;;
+esac
+case $root in
+  /*) ;;
+  *) echo undetermined; exit 2 ;;
+esac
 case $p in
   "$root"|"$root"/*) ;;
   *) echo undetermined; exit 2 ;;

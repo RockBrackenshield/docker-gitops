@@ -142,10 +142,17 @@ rewrites `/etc/apt/preferences.d/docker-ce-major` on every run from the
 current value, so changing the variable and re-running the role is enough;
 do not edit the pin file by hand.
 
-The pin file holds only `docker-ce` and `docker-ce-cli` to `Pin: version
-5:<major>.*` at priority 1001, and pins every other version of those two
-packages at priority -1, so both `apt upgrade` and unattended-upgrades stay
-inside the major. `containerd.io`, `docker-compose-plugin` and
+The pin file holds `docker-ce`, `docker-ce-cli` and
+`docker-ce-rootless-extras` to `Pin: version 5:<major>.*` at priority 990
+(never a downgrade; a priority above 1000 would allow one), and pins every
+other version of those packages at priority -1, so both `apt upgrade` and
+unattended-upgrades stay inside the major. Stanza order is load-bearing:
+the `5:<major>.*` record comes first because apt uses the first matching
+specific-form record. The role installs exactly `docker-ce`, `docker-ce-cli`,
+`containerd.io`, `docker-buildx-plugin` and `docker-compose-plugin`, with
+`install_recommends: false`, so `docker-ce-rootless-extras` is not pulled
+in; it is in the pin file because it shares the `5:` epoch and is a
+Recommends of `docker-ce`. `containerd.io`, `docker-compose-plugin` and
 `docker-buildx-plugin` do not use Docker Engine's `5:<major>` epoch scheme
 (they have their own version lines, with no `5:` epoch), so they are left
 unpinned and install as latest from the same repo.
