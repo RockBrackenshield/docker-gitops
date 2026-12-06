@@ -68,5 +68,13 @@ for node in infrastructure core; do
   done
 done
 
+
+# 8. F1: the secret preflight must not use default() (an undefined value
+#    must fail, not pass). The old vacuous default('sudo') must stay gone.
+hits=$(grep -RInE --include='*.yml' 'default\(' ansible/roles/secret_preflight | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$hits" ] || bad "secret_preflight uses default(); an undefined value would pass:"$'\n'"$hits"
+hits=$(grep -RInE --include='*.yml' "default\('sudo'\)|default\(\"sudo\"\)" ansible/roles/sudo_finalize | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$hits" ] || bad "sudo_finalize still has default('sudo') on the become-method check:"$'\n'"$hits"
+
 if [ "$fail" -ne 0 ]; then echo "check: FAILED" >&2; exit 1; fi
 echo "check: ok"

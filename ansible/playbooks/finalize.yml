@@ -3,4 +3,5 @@
   hosts: docker_hosts
   serial: 1
   roles:
+    - secret_preflight
     - sudo_finalize

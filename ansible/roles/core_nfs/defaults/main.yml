@@ -2,3 +2,6 @@ core_nfs_masked_units:
   - rpcbind.service
   - rpcbind.socket
   - rpc-statd.service
+core_nfs_policy_path: /usr/sbin/policy-rc.d
+# Unique comment in the temporary policy-rc.d this role writes.
+core_nfs_policy_marker: "from ansible core_nfs"

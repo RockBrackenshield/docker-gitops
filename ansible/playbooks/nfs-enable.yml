@@ -3,6 +3,10 @@
 - name: Enable and start nfs-server (core)
   hosts: core
   tasks:
+    - name: Secret preflight
+      ansible.builtin.import_role:
+        name: secret_preflight
+
     - name: Check firewall.env and the export
       ansible.builtin.stat:
         path: "{{ item }}"

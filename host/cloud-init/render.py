@@ -57,11 +57,16 @@ ALLOWED_TOP_KEYS = {
 # YAML keys that would put a credential or Wi-Fi key into a rendered file.
 SECRET_KEY_RE = re.compile(
     r"^\s*(?:-\s*)?(passwd|plain_text_passwd|hashed_passwd|chpasswd|password|wifis|psk)\s*:",
-    re.MULTILINE,
+    re.MULTILINE | re.IGNORECASE,
 )
-# Words that mark an existing card file as holding a credential. Case-sensitive
-# whole words, so "lock_passwd" and "NOPASSWD" do not match.
-CARD_SECRET_RE = re.compile(r"\b(passwd|password|hashed_passwd|plain_text_passwd|chpasswd|psk)\b")
+# Words that mark an existing card file as holding a credential. IGNORECASE
+# catches PASSWD:/Password:/PSK:. Word boundaries still keep lock_passwd and
+# NOPASSWD from matching: "_" and "O" are word characters, so there is no
+# boundary before the "passwd" substring (Malis F5).
+CARD_SECRET_RE = re.compile(
+    r"\b(passwd|password|hashed_passwd|plain_text_passwd|chpasswd|psk)\b",
+    re.IGNORECASE,
+)
 PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@|<[a-z][a-z0-9-]*>")
 
 

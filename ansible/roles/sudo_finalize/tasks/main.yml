@@ -4,11 +4,7 @@
 # Ansible never sets, hashes or stores the password: set it first with
 # `just set-sudo-password HOST`. With -K, Ansible holds the become password
 # in memory for this run. Keep a second SSH session open until the end.
-- name: Assert sudo is the become method (never su)
-  ansible.builtin.assert:
-    that: ansible_become_method | default('sudo') == 'sudo'
-    quiet: true
-
+# The become-method check lives in secret_preflight (no default filter).
 - name: Read the admin user's password status (passwd -S, never the shadow file)
   ansible.builtin.command:
     argv: [passwd, -S, "{{ admin_user }}"]
@@ -56,6 +52,28 @@
     fail_msg: "Other NOPASSWD grants found in: {{ sudo_other_nopasswd.stdout_lines | join(', ') }}"
     quiet: true
 
+- name: Check for a leftover revert timer from a prior run
+  ansible.builtin.command:
+    argv: [systemctl, is-active, homelab-sudo-revert.timer]
+  register: sudo_revert_active
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to continue while a revert timer is still pending
+  ansible.builtin.assert:
+    that: sudo_revert_active.stdout | trim != 'active'
+    fail_msg: >-
+      homelab-sudo-revert.timer is still active from a prior run. Wait for it
+      to fire, or cancel it yourself (`systemctl stop homelab-sudo-revert.timer`)
+      if the previous change should stand.
+    quiet: true
+
+- name: Clear failed leftover revert units so systemd-run can reuse the name
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, homelab-sudo-revert.timer, homelab-sudo-revert.service]
+  changed_when: false
+  failed_when: false
+
 - name: Check whether the rewrite would change anything
   ansible.builtin.copy:
     dest: "{{ sudo_finalize_file }}"
@@ -78,11 +96,6 @@
         owner: root
         group: root
         mode: "0400"
-
-    - name: Clear a stale revert timer
-      ansible.builtin.command: systemctl stop homelab-sudo-revert.timer homelab-sudo-revert.service
-      changed_when: false
-      failed_when: false
 
     - name: Schedule the timed revert ({{ sudo_revert_minutes }} min)
       ansible.builtin.command:
@@ -115,17 +128,33 @@
       ansible.builtin.command: /usr/sbin/visudo -c
       changed_when: false
 
+    - name: Drop the persistent session so the next become is fresh
+      ansible.builtin.meta: reset_connection
+
+    - name: Fresh become with the password (-K)
+      ansible.builtin.command: /usr/bin/true
+      changed_when: false
+
+    - name: Cancel the timed revert (the fresh become worked)
+      ansible.builtin.command: systemctl stop homelab-sudo-revert.timer
+      changed_when: true
+  rescue:
+    - name: Notice - the timed revert will restore passwordless sudo
+      ansible.builtin.fail:
+        msg: >-
+          The play failed after a revert timer was scheduled. In
+          {{ sudo_revert_minutes }} minutes the previous sudoers file will be
+          restored, including passwordless sudo. Do not cancel the timer.
+          Keep the second SSH session open.
+
 - name: Drop the persistent session so the next become is fresh
+  when: sudo_would_change is not changed
   ansible.builtin.meta: reset_connection
 
 - name: Fresh become with the password (-K)
   ansible.builtin.command: /usr/bin/true
+  when: sudo_would_change is not changed
   changed_when: false
-
-- name: Cancel the timed revert (the fresh become worked)
-  ansible.builtin.command: systemctl stop homelab-sudo-revert.timer
-  when: sudo_would_change is changed
-  changed_when: true
 
 - name: Reminder
   ansible.builtin.debug:

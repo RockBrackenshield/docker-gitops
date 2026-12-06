@@ -1,6 +1,7 @@
 # Run as: sh -c "$(this file)" sh <our-drop-in-name>, with SSH_ALLOW set.
 # Prints "<file>: <directive>" for every drop-in that sorts before ours and
 # sets one of the eight directives to a different value. Never prints values.
+# Accepts both "Key value" and "Key=value" (Malis F5).
 set -eu
 ours=$1
 for f in /etc/ssh/sshd_config.d/*.conf; do
@@ -20,10 +21,18 @@ for f in /etc/ssh/sshd_config.d/*.conf; do
     }
     /^[[:space:]]*(#|$)/ { next }
     {
-      k = tolower($1)
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      if (match(line, /[=[:space:]]/)) {
+        k = tolower(substr(line, 1, RSTART - 1))
+        v = substr(line, RSTART + 1)
+        sub(/^[=[:space:]]+/, "", v)
+        sub(/[[:space:]]+$/, "", v)
+      } else {
+        k = tolower(line)
+        v = ""
+      }
       if (k in want) {
-        v = $2
-        for (i = 3; i <= NF; i++) v = v " " $i
         if (tolower(v) != tolower(want[k])) print file ": " k
       }
     }' "$f"

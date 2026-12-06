@@ -2,4 +2,5 @@
   hosts: docker_hosts
   serial: 1
   roles:
+    - secret_preflight
     - docker_engine

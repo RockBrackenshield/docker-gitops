@@ -1,0 +1,46 @@
+# Fail-closed preflight before any secret-bearing work (Malis F1 / M3).
+# Built now so it is reviewable; commit 3 is gated on it. No default filters
+# filters: an undefined value must fail the assert, not pass it.
+#
+# UNVERIFIED (Malis, medium confidence): the plugin-scoped config lookup
+#   lookup('ansible.builtin.config', 'pipelining',
+#          plugin_type='connection', plugin_name='ssh')
+# is what actually reads the [ssh_connection] pipelining setting.
+# A lookup of the base ANSIBLE_PIPELINING key may not see that section.
+
+- name: Assert become is sudo, the connection is ssh, pipelining is on, and remote temp files are off
+  ansible.builtin.assert:
+    that:
+      - ansible_become_method == 'sudo'
+      - ansible_connection in ['ssh', 'ansible.builtin.ssh']
+      # UNVERIFIED: plugin-scoped lookup (Malis, medium). See the file header.
+      - lookup('ansible.builtin.config', 'pipelining', plugin_type='connection', plugin_name='ssh') | bool
+      - ansible_pipelining is not defined or ansible_pipelining | bool
+      - ansible_ssh_pipelining is not defined or ansible_ssh_pipelining | bool
+      - not (lookup('ansible.builtin.config', 'DEFAULT_KEEP_REMOTE_FILES') | bool)
+      - ansible_verbosity | int <= 1
+      - lookup('ansible.builtin.env', 'ANSIBLE_DEBUG') in ['', '0', 'false', 'False']
+    fail_msg: >-
+      Secret preflight failed: become must be sudo (never su), the connection
+      must be ssh, pipelining must be on, keep-remote-files must be off,
+      verbosity must be <= 1, and ANSIBLE_DEBUG must be unset.
+    quiet: true
+
+- name: Read SUDO_USER (runtime proof the become method is sudo; su does not set it)
+  ansible.builtin.command:
+    argv: [printenv, SUDO_USER]
+  register: secret_preflight_sudo_user
+  changed_when: false
+  no_log: true
+
+- name: Assert SUDO_USER is the admin user
+  ansible.builtin.assert:
+    that:
+      - admin_user is defined
+      - admin_user is string
+      - admin_user | length > 0
+      - not admin_user.startswith('<')
+      - secret_preflight_sudo_user.stdout | trim == admin_user
+    fail_msg: "SUDO_USER does not match the admin user; become is not sudo, or the wrong account is connecting."
+    quiet: true
+  no_log: true

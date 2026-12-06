@@ -66,7 +66,7 @@ while IFS= read -r line; do
   else
     die "unexpected line in bws output; refusing to guess"
   fi
-done <<<"$out"
+done < <(printf '%s\n' "$out")
 unset out
 
 [ "$found" -eq 1 ] || die "$name found $found times (want exactly 1)"
