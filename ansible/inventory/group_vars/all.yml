@@ -15,3 +15,21 @@ homelab_repo_dest: /srv/homelab/docker-gitops
 
 homelab_timezone: America/Detroit
 homelab_locale: en_US.UTF-8
+
+# Connection and become pins (Malis R1). These must be variables, not only
+# ansible.cfg settings: PlayContext.update_vars skips every property whose
+# name contains "become" (ansible-core 2.15.0 and devel,
+# lib/ansible/playbook/play_context.py), so become_method from ansible.cfg
+# never appears as ansible_become_method. The same update_vars loop injects
+# PlayContext.pipelining as ansible_pipelining and ansible_ssh_pipelining.
+# That attribute defaults to C.ANSIBLE_PIPELINING, whose ini sections in
+# ansible-core 2.15 and 2.18 base.yml are only [defaults] and [connection],
+# not [ssh_connection]. With pipelining set only under [ssh_connection],
+# the injected value is False and would fail the preflight (and can
+# override the ssh plugin setting; ansible/ansible#76572). ansible_connection
+# is exposed (property name "connection"), but the default transport is
+# "smart" in 2.15 and "ssh" in 2.18; pin ssh so the assert cannot see smart.
+ansible_become_method: sudo
+ansible_connection: ssh
+ansible_pipelining: true
+ansible_ssh_pipelining: true
