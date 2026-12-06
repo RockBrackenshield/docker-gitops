@@ -2,19 +2,19 @@
 # keyID, applicationKey, repository password (names: restic_secret_names).
 - name: List snapshots
   ansible.builtin.command:
-    argv: ["{{ restic_wrapper }}", snapshots, --no-cache, --no-lock]
+    argv: ["{{ restic_restore_wrapper }}", snapshots, --no-cache, --no-lock]
     stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
-  register: restic_list
+  register: restic_restore_list
   no_log: true
   changed_when: false
   failed_when: false
 
 - name: Assert the listing worked
   ansible.builtin.assert:
-    that: restic_list.rc == 0
-    fail_msg: "restic snapshots failed (rc {{ restic_list.rc }}). Last lines of stderr: {{ restic_list.stderr_lines[-5:] | join(' | ') }}"
+    that: restic_restore_list.rc == 0
+    fail_msg: "restic snapshots failed (rc {{ restic_restore_list.rc }}). Last lines of stderr: {{ restic_restore_list.stderr_lines[-5:] | join(' | ') }}"
     quiet: true
 
 - name: Show the snapshots
   ansible.builtin.debug:
-    msg: "{{ restic_list.stdout_lines }}"
+    msg: "{{ restic_restore_list.stdout_lines }}"

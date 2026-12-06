@@ -33,22 +33,25 @@
 # host/bootstrap.sh starts Tailscale and Dockhand on the infrastructure node.
 # Their state is /srv/homelab/tailscale/state and /srv/homelab/dockhand/data;
 # both are in restic_hard_excludes and may never be restore targets. It starts
-# nothing on core. AdGuard, Zoraxy, ntfy and Backrest are started by Dockhand
+# nothing on core. Its accounts step only sets directory owner and mode on
+# /srv/homelab/ntfy (and attachments) and, on core, creates and chowns the
+# Paperless directories; it never writes file contents (host/bootstrap.sh
+# step_accounts). AdGuard, Zoraxy, ntfy and Backrest are started by Dockhand
 # later (checklist step 8), so run the restore before that, while their data
 # directories are still empty. A restore never needs the infrastructure join.
 
 - name: Assert the mode, the pinned restic version and the inputs
   ansible.builtin.assert:
     that:
-      - restic_mode is defined
-      - restic_mode in ['list', 'dry-run', 'restore']
+      - restic_restore_mode is defined
+      - restic_restore_mode in ['list', 'dry-run', 'restore']
       - not ansible_check_mode
       - restic_apt_version is string
       - restic_apt_version is match('^[0-9]+[.][0-9]+[.][0-9]+-[0-9A-Za-z.+~]+$')
       - restic_secret_names is sequence
       - restic_secret_names | length == 4
-      - restic_mode == 'list' or restic_snapshot is match('^[0-9a-f]{8,64}$')
-      - restic_mode != 'restore' or restic_restore_confirm == restic_snapshot
+      - restic_restore_mode == 'list' or restic_restore_snapshot is match('^[0-9a-f]{8,64}$')
+      - restic_restore_mode != 'restore' or restic_restore_confirm == restic_restore_snapshot
       - restic_restore_paths | length > 0
       - restic_restore_paths | reject('match', '^/srv/[A-Za-z0-9._/-]+$') | list | length == 0
       - restic_restore_paths | select('search', '[.][.]') | list | length == 0
@@ -66,7 +69,10 @@
     that:
       - restic_restore_paths | select('match', '^' ~ (item | regex_escape) ~ '(/|$)') | list | length == 0
       - restic_hard_excludes | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
-    fail_msg: "{{ item }} overlaps a restic_hard_excludes entry (Tailscale state, Dockhand data, Backrest cache/tmp/secrets, Paperless consume and databases, RomM live database)."
+    fail_msg: >-
+      {{ item }} overlaps a restic_hard_excludes entry (Tailscale state,
+      Dockhand data, Backrest cache/tmp/secrets, Paperless consume and
+      databases, RomM live database).
     quiet: true
   loop: "{{ restic_hard_excludes }}"
 
@@ -88,15 +94,15 @@
 
 - name: Read the installed restic version
   ansible.builtin.command:
-    argv: ["{{ restic_bin }}", version]
-  register: restic_installed
+    argv: ["{{ restic_restore_bin }}", version]
+  register: restic_restore_installed
   changed_when: false
 
 - name: Assert it is the pinned upstream version and supports dry-run and --overwrite
   ansible.builtin.assert:
     that:
-      - restic_installed.stdout.split(' ')[1] == restic_apt_version.split('-')[0]
-      - restic_installed.stdout.split(' ')[1] is version('0.17.0', '>=')
+      - restic_restore_installed.stdout.split(' ')[1] == restic_apt_version.split('-')[0]
+      - restic_restore_installed.stdout.split(' ')[1] is version('0.17.0', '>=')
     fail_msg: "Installed restic does not match restic_apt_version, or is older than 0.17.0 (needed for restore --dry-run and --overwrite)."
     quiet: true
 
@@ -105,20 +111,20 @@
     - name: Install the stdin wrapper (constant file from the repo; holds no secret)
       ansible.builtin.copy:
         src: restic-stdin.sh
-        dest: "{{ restic_wrapper }}"
+        dest: "{{ restic_restore_wrapper }}"
         owner: root
         group: root
         mode: "0755"
 
     - name: List snapshots
       ansible.builtin.include_tasks: list.yml
-      when: restic_mode == 'list'
+      when: restic_restore_mode == 'list'
 
     - name: Dry-run or restore
       ansible.builtin.include_tasks: restore.yml
-      when: restic_mode in ['dry-run', 'restore']
+      when: restic_restore_mode in ['dry-run', 'restore']
   always:
     - name: Remove the stdin wrapper
       ansible.builtin.file:
-        path: "{{ restic_wrapper }}"
+        path: "{{ restic_restore_wrapper }}"
         state: absent

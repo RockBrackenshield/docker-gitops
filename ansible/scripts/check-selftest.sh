@@ -253,14 +253,14 @@ expect_fail "restic role: bws helper moved out of stdin" "may only appear in std
 reset; python3 - "$work" <<'EOF2'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml"); t = p.read_text()
-p.write_text(t.replace("  register: restic_free\n", "  register: restic_free\n  environment:\n    RESTIC_PASSWORD: placeholder\n", 1))
+p.write_text(t.replace("  register: restic_restore_free\n", "  register: restic_restore_free\n  environment:\n    RESTIC_PASSWORD: placeholder\n", 1))
 EOF2
 expect_fail "restic role: environment with a secret-named key" "environment: carries a secret-named key or value"
 
 reset; python3 - "$work" <<'EOF2'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/list.yml"); t = p.read_text()
-p.write_text(t.replace("msg: \"{{ restic_list.stdout_lines }}\"", "var: restic_list"))
+p.write_text(t.replace("msg: \"{{ restic_restore_list.stdout_lines }}\"", "var: restic_restore_list"))
 EOF2
 expect_fail "restic role: debug prints the whole register" "debug var prints the whole register"
 

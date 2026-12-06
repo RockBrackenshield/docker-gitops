@@ -109,17 +109,17 @@ _bool name value:
 
 # List the snapshots in HOST's repository (changes nothing but installs restic)
 restore-list host: (_host host) _restore-guard
-    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_mode=list
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_restore_mode=list
 
 # Show what restoring SNAPSHOT would write; writes nothing (restic >= 0.17)
 restore-dry-run host snapshot space_check="true": (_host host) _restore-guard (_snapshot snapshot) (_bool "space_check" space_check)
-    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_mode=dry-run -e restic_snapshot={{ quote(snapshot) }} -e restic_space_check={{ quote(space_check) }}
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_restore_mode=dry-run -e restic_restore_snapshot={{ quote(snapshot) }} -e restic_restore_space_check={{ quote(space_check) }}
 
 # Restore SNAPSHOT to disk, in place. Starts nothing. Dry-run it first.
 # force=true adds missing files to a target that already holds some.
 [confirm]
 restore host snapshot force="false" space_check="true": (_host host) _restore-guard (_snapshot snapshot) (_bool "force" force) (_bool "space_check" space_check)
-    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_mode=restore -e restic_snapshot={{ quote(snapshot) }} -e restic_restore_confirm={{ quote(snapshot) }} -e restic_restore_force={{ quote(force) }} -e restic_space_check={{ quote(space_check) }}
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} {{ restore_env }} ansible-playbook playbooks/restore.yml --limit {{ quote(host) }} --ask-become-pass -e restic_restore_mode=restore -e restic_restore_snapshot={{ quote(snapshot) }} -e restic_restore_confirm={{ quote(snapshot) }} -e restic_restore_force={{ quote(force) }} -e restic_restore_space_check={{ quote(space_check) }}
 
 # Local structure and drift checks (touches no node). Needs python3 and PyYAML:
 # without PyYAML it fails instead of skipping the structure checks.
