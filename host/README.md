@@ -33,8 +33,9 @@ been run yet, so use the first-run order in [`ansible/README.md`](../ansible/REA
 
 1. Flash with the minimal cloud-init: `just render NODE`, then `just stage NODE MOUNT`
    (`host/cloud-init/`). The old `host/<node>/user-data` files stay as they are.
-2. First boot. Check the new SSH host key out of band, remove the stale `known_hosts`
-   entry, then `just ping HOST`.
+2. First boot. Remove the stale `known_hosts` entry if this is a reinstall, then
+   `just ping HOST` on your LAN (TOFU records the new key; the first connection
+   cannot detect a machine-in-the-middle. After that, a changed key fails).
 3. `just first-run HOST COMMIT` (base OS, SSH hardening, Docker Engine, repo clone,
    directories, bws, firewall files, DNS fallback).
 4. `just set-sudo-password HOST`, then `just finalize HOST` with a second SSH session open.
@@ -48,7 +49,7 @@ What each path still covers:
 
 | Task | Ansible path | Still `bootstrap.sh` or manual |
 |---|---|---|
-| Flash, first boot, sudo password | `just stage`; `just set-sudo-password`, `just finalize` | The card, the console and the host-key check |
+| Flash, first boot, sudo password | `just stage`; `just set-sudo-password`, `just finalize` | The card, the console, and the first SSH connect (TOFU on your LAN) |
 | OS settings, SSH hardening, Docker Engine, repo clone, bws, firewall files, DNS fallback, NFS package | roles `common`, `ssh_hardening`, `docker_engine`, `homelab_repo`, `dockhand_prereqs`, `firewall_units`, `dns_fallback`, `core_nfs` | the same steps in `user-data` and "Install bws 2.1.0" on the manual path |
 | Bind-mount directories | role `host_dirs` | Ownership of ntfy and Paperless paths (`bootstrap.sh` accounts step) |
 | Accounts and IDs, Docker networks, firewall enable and `firewall.env`, port-53 check, Tailscale, Dockhand start | none | `bootstrap.sh` only |

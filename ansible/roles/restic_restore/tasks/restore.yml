@@ -91,7 +91,8 @@
       {{ [restic_restore_wrapper, 'restore', restic_restore_snapshot, '--target', '/', '--overwrite', 'never',
       '--no-cache', '--no-lock']
       + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else [])
-      + (restic_restore_paths_clean | map('regex_replace', '^', '--include=') | list) }}
+      + (restic_restore_paths_clean | map('regex_replace', '^', '--include=') | list)
+      + (restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=') | list) }}
     stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
   register: restic_restore_run
   no_log: true

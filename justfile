@@ -53,7 +53,7 @@ ansible_env := "ANSIBLE_VAULT_PASSWORD_FILE=scripts/vault-pass.sh"
 _host host:
     @[[ {{ quote(host) }} =~ ^pi-[ab]$ ]] || { echo "host must be pi-a or pi-b" >&2; exit 2; }
 
-# Reach HOST over SSH (verify a re-flashed node's host key out of band first)
+# Reach HOST over SSH (TOFU / accept-new on first connect; do it on your LAN)
 ping host: (_host host)
     cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible {{ quote(host) }} -m ansible.builtin.ping -e ansible_become=false
 
@@ -65,9 +65,15 @@ first-run host commit: (_host host)
 base host: (_host host)
     cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/base.yml --limit {{ quote(host) }} --ask-become-pass
 
-# Day 2, after finalize: full re-converge, no finalize (-K)
+# Day 2, after finalize: full re-converge, no finalize (-K). Does not upgrade Docker.
 site host commit: (_host host)
     cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook site.yml --limit {{ quote(host) }} -e homelab_repo_commit={{ quote(commit) }} --ask-become-pass
+
+# Upgrade Docker Engine packages to latest within the major hold (not part of site).
+# Restarts the daemon if apt upgrades docker-ce or containerd.io. Confirm first.
+[confirm]
+upgrade-docker host: (_host host)
+    cd {{ quote(ansible_dir) }} && {{ ansible_env }} ansible-playbook playbooks/upgrade-docker.yml --limit {{ quote(host) }} --ask-become-pass
 
 # Set the admin user's password yourself (NOPASSWD still works), then prove it with su
 set-sudo-password host: (_host host)

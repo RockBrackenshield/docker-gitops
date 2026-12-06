@@ -614,6 +614,51 @@ p.write_text(t2)
 EOF
 expect_fail "always removal of check-ancestors.sh dropped" "always: must remove check-ancestors.sh"
 
+# Route A, under-include --exclude, and SSH TOFU.
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+needle = "    state: present\n    update_cache: true\n    cache_valid_time: 3600\n    install_recommends: false\n  when: not (docker_engine_upgrade | bool)\n"
+if needle not in t:
+    raise SystemExit("present install task not found")
+p.write_text(t.replace(needle, needle.replace("state: present", "state: latest", 1), 1))
+EOF
+expect_fail "normal Docker install flipped to latest" "normal install must be state: present unless upgrading"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+needle = "      + (restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=') | list) }}\n"
+if needle not in t:
+    raise SystemExit("--exclude argv not found")
+p.write_text(t.replace(needle, "      }}\n", 1))
+EOF
+expect_fail "restore drops under-include --exclude" "restore must pass cleaned under-include excludes as --exclude"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/ansible.cfg")
+t = p.read_text()
+t2 = t.replace(" -o StrictHostKeyChecking=accept-new", "", 1)
+if t2 == t:
+    raise SystemExit("failed to drop accept-new from ansible.cfg")
+p.write_text(t2)
+EOF
+expect_fail "ansible.cfg missing accept-new" "ansible.cfg must set StrictHostKeyChecking=accept-new"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/ansible.cfg")
+t = p.read_text()
+t2 = t.replace("host_key_checking = True", "host_key_checking = False", 1)
+if t2 == t:
+    raise SystemExit("failed to turn host_key_checking off")
+p.write_text(t2)
+EOF
+expect_fail "host_key_checking turned off" "host_key_checking must be True in ansible.cfg"
+
 reset; mkdir -p "$work/stub"; printf 'raise ImportError("blocked for the selftest")\n' >"$work/stub/yaml.py"
 out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) && { echo "FAIL  PyYAML missing: check.sh passed"; failed=$((failed + 1)); } || {
   if grep -qF "PyYAML is required" <<<"$out"; then echo "ok    PyYAML missing fails closed"; pass=$((pass + 1))

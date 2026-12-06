@@ -41,11 +41,12 @@ sudo password (`-K`).
 
 | Recipe | What it runs | Become | When |
 |---|---|---|---|
-| `just ping HOST` | `ansible -m ping` | n/a | after the host-key check below, before first-run |
+| `just ping HOST` | `ansible -m ping` | n/a | after the first SSH connect (TOFU, below), before first-run |
 | `just first-run HOST COMMIT` | `site.yml` (base, docker, host) | no `-K` (cloud-init's NOPASSWD is still in place) | once, after first boot |
 | `just set-sudo-password HOST` | interactive `passwd`, then a `su` proof | n/a | after first-run, before finalize |
 | `just finalize HOST` | `playbooks/finalize.yml` | `-K`, asks to confirm | once; keep a second SSH session open |
-| `just base HOST` / `just site HOST COMMIT` | `playbooks/base.yml` / `site.yml` | `-K` | day 2, after finalize |
+| `just base HOST` / `just site HOST COMMIT` | `playbooks/base.yml` / `site.yml` | `-K` | day 2, after finalize; site does not upgrade Docker |
+| `just upgrade-docker HOST` | `playbooks/upgrade-docker.yml` | `-K`, asks to confirm | latest Docker packages within the major hold; not part of site |
 | `just nfs-enable pi-b` | `playbooks/nfs-enable.yml` | `-K` | core only, after `bootstrap.sh` applied the firewall |
 | `just restore-list HOST` | `playbooks/restore.yml`, mode `list` | `-K` | after finalize |
 | `just restore-dry-run HOST SNAPSHOT` | same, mode `dry-run` | `-K` | after a successful list |
@@ -68,18 +69,21 @@ refused. Do not run `base` or `site` before finalize; use `first-run`.
    `ansible-inventory --graph` (shows `pi-a` and `pi-b` only) and
    `ansible-playbook site.yml --list-tasks`.
 5. **A real run on a spare SD card or a node you were going to rebuild anyway,
-   not a live node:** verify the new SSH host key out of band, remove the stale
-   `known_hosts` entry, then `just ping`, `just first-run`, `just set-sudo-password`,
+   not a live node:** remove the stale `known_hosts` entry, then `just ping`
+   (TOFU records the new key; do that first connect on your LAN),
+   `just first-run`, `just set-sudo-password`,
    `just finalize`, then `bootstrap.sh` as in [`host/README.md`](../host/README.md#rebuild-with-ansible).
 6. Only after step 5 works: re-runs on a live node (`just base`/`just site`,
    which fail on firewall drift instead of overwriting it).
 
-## Host key after a re-flash
+## Host key (trust on first use)
 
-A re-flashed node has a new SSH host key and `host_key_checking` is on. Verify the
-new key out of band (fingerprint on the node's console), delete the old
-`known_hosts` line for that alias, and only then run `just ping`. Accepting the key on
-first contact over the LAN is a risk you take knowingly.
+`StrictHostKeyChecking=accept-new` is set in `ansible.cfg` and in
+`group_vars/all.yml` (Rock, Dec 6, 2026, 7:35 AM ET). `host_key_checking`
+stays on. The first connection records an unknown key; it cannot detect a
+machine-in-the-middle, so do it on your own LAN. After that, a changed key
+fails. If a node is reinstalled, remove its old `known_hosts` entry and
+connect again on the LAN so the new key is recorded.
 
 ## Sessions, sudo and lockouts
 
@@ -124,20 +128,25 @@ exists. Backrest stays the Docker SOP for scheduled backups.
 ## Docker Engine major hold
 
 `docker_engine` installs `docker-ce`, `docker-ce-cli`, `containerd.io`,
-`docker-buildx-plugin` and `docker-compose-plugin` from Docker's apt repo, as
-latest within the hold below. Compose *image* digests in the stacks are
-unchanged.
+`docker-buildx-plugin` and `docker-compose-plugin` from Docker's apt repo.
+A normal `just first-run` or `just site` uses `state: present` and will not
+upgrade Docker or restart the daemon (route A, Rock, Dec 6, 2026, 7:33 AM
+ET). `just upgrade-docker HOST` (with `[confirm]`) runs
+`playbooks/upgrade-docker.yml` so those packages go to `latest` within the
+major hold. Compose *image* digests in the stacks are unchanged.
 
-`docker_engine_major` in `inventory/group_vars/docker_hosts.yml` is a single
-integer, marked `TODO(rock)` until you set it. The role fails closed if it is
-unset or not an integer. Do not guess it. Confirm it on a node with:
+`docker_engine_major` in `inventory/group_vars/docker_hosts.yml` is `29`,
+from `docker version` Server Version on the nodes (Infra 29.9.2, Core
+29.9.3; Rock, Dec 6, 2026, 7:12 and 7:33 AM ET). The role fails closed if
+it is unset or not an integer, or if installed `docker-ce` is already on
+a newer major. Moving to a new major is that one variable. Confirm it on
+a node with:
 
 ```
 docker version
 ```
 
-Use the **Server Version** major (the number before the first dot, for example
-`28` from `28.x.y`). Moving to a new major is that one variable. The role
+Use the **Server Version** major (the number before the first dot). The role
 rewrites `/etc/apt/preferences.d/docker-ce-major` on every run from the
 current value, so changing the variable and re-running the role is enough;
 do not edit the pin file by hand.
@@ -154,8 +163,10 @@ specific-form record. The role installs exactly `docker-ce`, `docker-ce-cli`,
 in; it is in the pin file because it shares the `5:` epoch and is a
 Recommends of `docker-ce`. `containerd.io`, `docker-compose-plugin` and
 `docker-buildx-plugin` do not use Docker Engine's `5:<major>` epoch scheme
-(they have their own version lines, with no `5:` epoch), so they are left
-unpinned and install as latest from the same repo.
+(they have their own version lines, with no `5:` epoch), so they are left unpinned. `containerd.io` stays at whatever the repo
+offers; there is no containerd major hold (Rock, Dec 6, 2026, 7:33 AM ET).
+A normal site run will not upgrade it (`state: present`). `just
+upgrade-docker` will.
 
 The role prints the installed `docker-ce`, `containerd.io` and
 `docker-compose-plugin` versions after install (no secrets). The restore
@@ -165,7 +176,7 @@ role prints the installed restic version the same way.
 
 | Path | What |
 |---|---|
-| `ansible.cfg`, `.yamllint`, `.ansible-lint` | settings (no log file, no fact cache, host keys checked, pipelining on) |
+| `ansible.cfg`, `.yamllint`, `.ansible-lint` | settings (no log file, no fact cache, host keys checked with TOFU / accept-new, pipelining on) |
 | `inventory/` | aliases only; group_vars carry the Docker major hold, path lists and other settings; the vault file is gitignored |
 | `site.yml`, `playbooks/` | `site.yml` imports base, docker, host; `finalize.yml`, `nfs-enable.yml` and `restore.yml` are separate on purpose |
 | `roles/` | one role per concern; every role that touches a node is reached through a play that starts with `secret_preflight` |

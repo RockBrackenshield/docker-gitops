@@ -640,6 +640,43 @@ for pth, ds in docs.items():
         for task in iter_tasks(d if isinstance(d, list) else [d]):
             copy_mode_world_writable(task)
 
+# Parent include is allowed only when under-include hard excludes are
+# passed as --exclude from the cleaned used-exclude list. An include that
+# is, or sits inside, a hard exclude is still refused.
+if "restic_restore_excludes_used_clean" not in main_text:
+    err("restic_restore", "must compute restic_restore_excludes_used_clean")
+if "restic_restore_excludes_used_clean | map('regex_replace', '^', '--exclude=')" not in restore_text:
+    err("restic_restore", "restore must pass cleaned under-include excludes as --exclude")
+if "restic_restore_paths_clean | map('regex_replace', '^', '--include=')" not in restore_text:
+    err("restic_restore", "restore must pass cleaned includes as --include")
+if "difference(restic_restore_excludes_used_clean)" not in main_text:
+    err("restic_restore", "must assert every under-include exclude is in the used-clean list")
+if "select('match', '^' ~ (item | regex_escape) ~ '(/|$)')" not in main_text:
+    err("restic_restore", "must refuse an include that is or sits inside a hard exclude")
+
+# Route A: normal install is present; latest only when docker_engine_upgrade.
+if "docker_engine_upgrade: false" not in docker_def:
+    err("docker_engine", "docker_engine_upgrade must default to false")
+if not re.search(
+    r"state:\s*present\n(?:.*\n){0,8}\s*when:\s*not \(docker_engine_upgrade \| bool\)",
+    docker_text,
+):
+    err("docker_engine", "normal install must be state: present unless upgrading")
+if not re.search(
+    r"state:\s*latest\n(?:.*\n){0,8}\s*when:\s*docker_engine_upgrade \| bool",
+    docker_text,
+):
+    err("docker_engine", "upgrade install must be state: latest only when upgrading")
+upg_path = ROOT / "playbooks" / "upgrade-docker.yml"
+upg_text = upg_path.read_text() if upg_path.is_file() else ""
+if "docker_engine_upgrade: true" not in upg_text:
+    err("upgrade-docker.yml", "must set docker_engine_upgrade: true")
+for name in ("playbooks/docker.yml", "playbooks/base.yml", "site.yml"):
+    pth = ROOT / name
+    txt = pth.read_text() if pth.is_file() else ""
+    if "docker_engine_upgrade: true" in txt:
+        err(name, "must not enable docker_engine_upgrade")
+
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")
     sys.exit(1)

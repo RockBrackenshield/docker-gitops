@@ -25,14 +25,16 @@
 # WHAT RUNS: `list` shows snapshots. `dry-run` and `restore` first read the
 # snapshot's restore size and compare it with free space (two bws prompts unless
 # BWS_ACCESS_TOKEN is exported). Restore is in place (--target /, with one
-# --include per path in restic_restore_paths), --overwrite never, a specific
+# --include per path in restic_restore_paths and --exclude for every hard
+# exclude that sits under an include), --overwrite never, a specific
 # snapshot id only, and refuses a target that already holds files unless
 # restic_restore_force is true.
 #
 # WHAT BOOTSTRAP LEAVES ALONE (docs/runbooks/backrest-backup-restore.md Part E):
 # host/bootstrap.sh starts Tailscale and Dockhand on the infrastructure node.
 # Their state is /srv/homelab/tailscale/state and /srv/homelab/dockhand/data;
-# both are in restic_hard_excludes and may never be restore targets. It starts
+# both are in restic_hard_excludes; they may sit under a parent include only
+# when passed as --exclude, and may never be a restore target themselves. It starts
 # nothing on core. Its accounts step only sets directory owner and mode on
 # /srv/homelab/ntfy (and attachments) and, on core, creates and chowns the
 # Paperless directories; it never writes file contents (host/bootstrap.sh
@@ -72,23 +74,35 @@
     restic_restore_paths_clean: "{{ restic_restore_paths | map('restic_restore_clean_path') | list }}"
     restic_hard_excludes_clean: "{{ restic_hard_excludes | map('restic_restore_clean_path') | list }}"
 
-- name: Assert no restore path is, is inside, or contains a hard-excluded path
+# Hard excludes that sit strictly under a restore include. Passed as
+# --exclude so a parent include (the whole /srv/homelab tree) is allowed.
+- name: List hard excludes that sit under a restore include
+  ansible.builtin.set_fact:
+    restic_restore_excludes_used_clean: >-
+      {{ restic_hard_excludes_clean
+         | select('match', '^(' ~ (restic_restore_paths_clean | map('regex_escape') | join('|')) ~ ')/')
+         | list }}
+
+- name: Assert no restore path is a hard exclude or sits inside one
   ansible.builtin.assert:
     that:
       - restic_restore_paths_clean | select('match', '^' ~ (item | regex_escape) ~ '(/|$)') | list | length == 0
-      - restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
     fail_msg: >-
-      {{ item }} overlaps a restic_hard_excludes entry (Tailscale state,
-      Dockhand data, Backrest cache/tmp/secrets, Paperless consume and
-      databases, RomM live database).
+      {{ item }} is a restic_hard_excludes entry or sits inside one
+      (Tailscale state, Dockhand data, Backrest cache/tmp/secrets, Paperless
+      consume and databases, RomM live database). A parent include is allowed
+      only when every hard exclude beneath it is passed as --exclude.
     quiet: true
   loop: "{{ restic_hard_excludes_clean }}"
 
-- name: Assert no hard exclude sits inside a restore path
+- name: Assert every hard exclude under a restore path is passed as --exclude
   ansible.builtin.assert:
     that:
-      - restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | list | length == 0
-    fail_msg: "{{ item }} contains a hard-excluded path; list the narrower subpaths instead."
+      - restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | list | difference(restic_restore_excludes_used_clean) | length == 0
+    fail_msg: >-
+      {{ item }} contains a hard-excluded path that is not in
+      restic_restore_excludes_used_clean; every such path must be passed
+      as --exclude.
     quiet: true
   loop: "{{ restic_restore_paths_clean }}"
 

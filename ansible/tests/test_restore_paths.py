@@ -64,6 +64,20 @@ def overlaps(path: str, others: list[str]) -> bool:
     return any(path == e or path.startswith(e + "/") or e.startswith(path + "/") for e in others)
 
 
+def include_inside_exclude(path: str, excludes: list[str]) -> bool:
+    return any(path == e or path.startswith(e + "/") for e in excludes)
+
+
+def excludes_beneath(path: str, excludes: list[str]) -> list[str]:
+    return [e for e in excludes if e.startswith(path + "/")]
+
+
+def parent_include_allowed(path: str, excludes: list[str], used_excludes: list[str]) -> bool:
+    if include_inside_exclude(path, excludes):
+        return False
+    return all(e in used_excludes for e in excludes_beneath(path, excludes))
+
+
 # The four bypasses Malis listed for B1, plus /srv/./ which Cleans to /srv.
 B1_EVASIONS = [
     "/srv/homelab/./tailscale/state",
@@ -114,7 +128,7 @@ class RestorePaths(unittest.TestCase):
             self.assertEqual(self.fn["clean"](raw), want, raw)
 
     def test_every_default_path_is_accepted_and_already_clean(self):
-        self.assertGreater(len(self.defaults), 10)
+        self.assertEqual(self.defaults, ["/srv/homelab", "/srv/homelab"])
         self.assertGreater(len(self.excludes), 0)
         for p in self.defaults:
             self.assertIsNotNone(self.rx.match(p), p)
@@ -122,10 +136,23 @@ class RestorePaths(unittest.TestCase):
         for e in self.excludes:
             self.assertEqual(self.fn["clean"](e), e, e)
 
-    def test_defaults_do_not_overlap_excludes(self):
+    def test_defaults_allow_parent_include_with_under_excludes(self):
         cleaned_ex = [self.fn["clean"](e) for e in self.excludes]
+        used = []
+        for p in {self.fn["clean"](d) for d in self.defaults}:
+            used.extend(excludes_beneath(p, cleaned_ex))
         for p in self.defaults:
-            self.assertFalse(overlaps(self.fn["clean"](p), cleaned_ex), p)
+            cleaned = self.fn["clean"](p)
+            self.assertFalse(include_inside_exclude(cleaned, cleaned_ex), p)
+            self.assertTrue(parent_include_allowed(cleaned, cleaned_ex, used), p)
+        self.assertIn("/srv/homelab/tailscale", used)
+        self.assertIn("/srv/homelab/dockhand", used)
+        self.assertIn("/srv/homelab/paperless/consume", used)
+        self.assertNotIn("/srv/backrest", used)
+        self.assertNotIn("/srv/paperless", used)
+        self.assertNotIn("/srv/romm/db", used)
+        self.assertFalse(parent_include_allowed("/srv/homelab", cleaned_ex, []))
+        self.assertFalse(parent_include_allowed("/srv/homelab/tailscale", cleaned_ex, used))
 
     def test_parent_child_overlap(self):
         cleaned_ex = [self.fn["clean"](e) for e in self.excludes]

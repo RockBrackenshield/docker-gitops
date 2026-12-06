@@ -28,18 +28,10 @@ restic_secret_names:
   - RESTIC_ENV_B2_KEY_ID
   - RESTIC_ENV_B2_APPLICATION_KEY
   - BACKREST_REPO_PASSWORD_CORE
-# Explicit paths. Left out on purpose: romm/library and shelfmark/books (media,
-# size unknown; add them if Backrest backs them up), romm/redis-data (cache),
-# and the live databases (restore Postgres and MariaDB from the dumps).
+# The whole /srv/homelab tree, matching Backrest (Rock, Dec 6, 2026, 7:33 AM ET).
+# Hard excludes under this path (Paperless consume; and Tailscale/Dockhand if
+# they appear) are passed as restic --exclude. /srv/romm/dump sits outside
+# /srv/homelab; it is not in this include (Backrest on core also mounts it
+# read-only — confirm the live plan; backup scope is unchanged).
 restic_restore_paths:
-  - /srv/homelab/backrest/data
-  - /srv/homelab/backrest/config
-  - /srv/homelab/paperless/data
-  - /srv/homelab/paperless/media
-  - /srv/homelab/paperless/export
-  - /srv/homelab/paperless/dump
-  - /srv/homelab/romm/resources
-  - /srv/homelab/romm/assets
-  - /srv/homelab/romm/config
-  - /srv/homelab/shelfmark/config
-  - /srv/romm/dump
+  - /srv/homelab

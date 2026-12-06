@@ -163,19 +163,34 @@
       or leave this node as it is. apt will not downgrade (pin priority 990).
     quiet: true
 
-- name: Install Docker packages (latest within the major hold)
+- name: Install Docker packages (present; site and first-run do not upgrade)
   # Installs exactly docker-ce, docker-ce-cli, containerd.io,
-  # docker-buildx-plugin and docker-compose-plugin. state: latest is
-  # idempotent: apt installs or upgrades to the newest version the
-  # preferences file allows, and reports no change when that version is
-  # already present. install_recommends is false so docker-ce-rootless-extras
-  # is not pulled in; it is still held by the pin file if present.
+  # docker-buildx-plugin and docker-compose-plugin. Route A: a normal
+  # run is state: present so day-2 `just site` will not upgrade Docker
+  # or restart the daemon. install_recommends is false so
+  # docker-ce-rootless-extras is not pulled in; it is still held by the
+  # pin file if present. containerd.io has no major hold (Rock, Dec 6,
+  # 2026, 7:33 AM ET) and is installed present here, latest only via
+  # just upgrade-docker.
+  ansible.builtin.apt:
+    name: "{{ docker_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+  when: not (docker_engine_upgrade | bool)
+
+- name: Upgrade Docker packages to latest within the major hold
+  # Only `just upgrade-docker`. state: latest is idempotent within the
+  # 990 pin: apt upgrades docker-ce/cli to the newest 5:<major>.* and
+  # the unpinned packages (containerd.io, compose, buildx) to latest.
   ansible.builtin.apt:
     name: "{{ docker_packages }}"
     state: latest
     update_cache: true
     cache_valid_time: 3600
     install_recommends: false
+  when: docker_engine_upgrade | bool
 
 - name: Read installed Docker package versions
   ansible.builtin.command:

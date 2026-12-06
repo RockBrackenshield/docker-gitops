@@ -18,10 +18,10 @@ hits=$(agrep '(\bdocker[[:space:]]+(compose|run|start|network|exec|pull|up)\b|co
 [ -z "$hits" ] || bad "docker/compose use found:"$'\n'"$hits"
 
 # 2. Hard constraints: no su become, no async, no shadow reads, no cached
-#    facts, no SSH passwords, no addresses, no host-key bypass, no log file.
+#    facts, no SSH passwords, no addresses, no host-key checking off, no log file.
 for pat in 'become_method[[:space:]]*[:=][[:space:]]*["'"'"']?su\b' '^[[:space:]]*async[[:space:]]*:' '^[[:space:]]*poll[[:space:]]*:' \
            'getent[[:space:]]+shadow|database:[[:space:]]*shadow|/etc/shadow' 'cacheable' 'ansible_(ssh_)?pass(word)?\b' \
-           'ansible_host[[:space:]]*:' 'StrictHostKeyChecking|accept-new' '^[[:space:]]*log_path' 'callbacks_enabled'; do
+           'ansible_host[[:space:]]*:' 'StrictHostKeyChecking=no' 'host_key_checking[[:space:]]*=[[:space:]]*(False|false|no|off|0)' '^[[:space:]]*log_path' 'callbacks_enabled'; do
   hits=$(agrep "$pat")
   [ -z "$hits" ] || bad "forbidden pattern /$pat/:"$'\n'"$hits"
 done
@@ -84,6 +84,15 @@ hits=$(grep -RInE --include='*.yml' --include='*.yaml' --include='*.j2' 'default
 hits=$(grep -nE 'ansible_(become_method|connection|pipelining|ssh_pipelining)' justfile | grep -vE '^[0-9]+:[[:space:]]*#' || true)
 [ -z "$hits" ] || bad "justfile touches a pinned connection/become variable:"$'\n'"$hits"
 
+# 9b. SSH TOFU: host_key_checking on, accept-new in ansible.cfg and inventory,
+#     never StrictHostKeyChecking=no (already grepped above).
+grep -qE '^host_key_checking[[:space:]]*=[[:space:]]*True$' ansible/ansible.cfg \
+  || bad "host_key_checking must be True in ansible.cfg"
+grep -q 'StrictHostKeyChecking=accept-new' ansible/ansible.cfg \
+  || bad "ansible.cfg must set StrictHostKeyChecking=accept-new"
+grep -q 'StrictHostKeyChecking=accept-new' ansible/inventory/group_vars/all.yml \
+  || bad "inventory must set StrictHostKeyChecking=accept-new"
+
 # 10. Play and secret-handling structure (needs PyYAML; see the header).
 python3 "$(dirname "$0")/check_structure.py" || bad "structure check failed (see above; PyYAML is required)"
 
@@ -93,8 +102,8 @@ python3 ansible/tests/test_docker_pin.py || bad "docker pin tests failed"
 
 # 12. Docker major hold and unpinned restic: the old exact-version vars must
 #     stay gone; docker_engine_major and the apt preferences file must exist.
-#     The integer itself may remain TODO(rock) until Rock fills it in; the
-#     role fails closed at runtime if it is not an integer.
+#     The integer is set from the nodes (currently 29). The role fails
+#     closed at runtime if it is unset or not an integer.
 hits=$(agrep 'docker_engine_versions|restic_apt_version')
 [ -z "$hits" ] || bad "old exact-version vars must stay gone:"$'
 '"$hits"

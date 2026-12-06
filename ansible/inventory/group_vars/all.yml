@@ -33,3 +33,8 @@ ansible_become_method: sudo
 ansible_connection: ssh
 ansible_pipelining: true
 ansible_ssh_pipelining: true
+
+# TOFU (Rock, Dec 6, 2026, 7:35 AM ET). Same option as ansible.cfg ssh_args.
+# host_key_checking stays on (ansible.cfg). Never set this to
+# StrictHostKeyChecking=no.
+ansible_ssh_extra_args: "-o StrictHostKeyChecking=accept-new"

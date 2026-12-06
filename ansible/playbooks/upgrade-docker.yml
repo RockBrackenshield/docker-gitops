@@ -1,0 +1,10 @@
+# Explicit Docker Engine upgrade within the major hold (route A).
+# Not imported by site.yml. just upgrade-docker HOST (with [confirm]).
+- name: Upgrade Docker Engine within the major hold
+  hosts: docker_hosts
+  serial: 1
+  vars:
+    docker_engine_upgrade: true
+  roles:
+    - secret_preflight
+    - docker_engine
