@@ -18,6 +18,8 @@ Node bootstrap and a lost-Pi rebuild are already in the repository. Do not dupli
 
 [backrest-backup-restore.md](backrest-backup-restore.md) is the restore runbook that checklist names in step 5. `--restore-prep` stays reserved and is not implemented (`host/bootstrap.sh` at 9620752).
 
+The Ansible path for the same rebuild (host prep and `just restore`) is in [`ansible/README.md`](../../ansible/README.md); Part E of the restore runbook is where it restores data.
+
 There is no Zoraxy operations runbook in this set.
 
 ## Suggested order

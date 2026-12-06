@@ -24,6 +24,8 @@ The repo is broken into a few pieces.
 
 `/compose` is the workhorse. The stacks live here, one per directory: `compose/<node>/<stack>/compose.yaml`.
 `/infrastructure` is mostly notes. How things should be laid out, what's mounted where, various configs, etc. Things outlined and described here support Docker, but nothing about Docker runs out of here.
+`/host` is what a node needs underneath Docker: cloud-init, `bootstrap.sh`, the host firewall, and the minimal cloud-init the Ansible path uses.
+`/ansible` prepares a node from the workstation and can put a restic snapshot back on disk; `justfile` holds the recipes that run it. Rock runs these, never a bot.
 `/.github/workflows` holds CI: `compose-validate` runs `docker compose config` against every stack on each pull request.
 `renovate.json` configures Renovate, which keeps image versions and digests up to date through pull requests.
 `AGENTS.md` holds the rules for AI agents working in the repo.
@@ -47,6 +49,15 @@ Two Raspberry Pi 4Bs, each running Docker:
 - **Backups:** Backrest runs on both nodes and backs up the persistent data on the host. App data never goes in Git.
 - **Remote access:** Tailscale only.
 - **Updates:** Renovate (hosted app) opens pull requests for image updates; nothing automerges.
+
+---
+
+## Rebuilds and restores
+
+- **Backrest stays the backup tool.** Scheduled backups run in Docker on each node (Backrest, which uses restic), and day-to-day restores of a path or an app use its UI ([restore runbook](docs/runbooks/backrest-backup-restore.md)).
+- **Why restic is also on the host.** A rebuilt node has no Dockhand and no Backrest yet, so `just restore` installs restic from the distro apt repo (one pinned package, restore role only) and puts a snapshot on disk before anything is deployed. It starts nothing and does not replace Backrest; remove the role and the Docker setup is unchanged. The repository is on Backblaze B2, and its URL, keys and password come from Bitwarden at run time, never from Git.
+- **Ansible path.** `just first-run`, `just finalize` and `just restore-*` are in [`ansible/README.md`](ansible/README.md); the manual path stays in [`host/README.md`](host/README.md).
+- **Who runs what.** Rock runs Ansible, just and shellcheck on his workstation, and nothing in `ansible/` has been run yet. shellcheck is not run by bots or CI here; Rock runs it himself.
 
 ---
 

@@ -1,8 +1,11 @@
 # host/: node bootstrap
 
 Everything needed to rebuild the `infrastructure` or `core` node from a blank
-SD card, without Ansible: cloud-init for first boot, one re-runnable
-`bootstrap.sh`, and the host firewall. The step-by-step rebuild is in
+SD card, by either of two paths: cloud-init `user-data` and the manual steps
+below (no Ansible), or a minimal cloud-init plus Ansible from the workstation
+([`ansible/README.md`](../ansible/README.md), [Rebuild with Ansible](#rebuild-with-ansible)).
+Both end at one re-runnable `bootstrap.sh` and the host firewall. The step-by-step
+rebuild is in
 [`infrastructure/README.md`, "Rebuilding a node"](../infrastructure/README.md#rebuilding-a-node).
 
 | File | What it is |
@@ -19,6 +22,49 @@ SD card, without Ansible: cloud-init for first boot, one re-runnable
 (`network-config` is copied to `/etc/netplan` unchanged). Real values (addresses,
 UIDs, keys, tokens) come from Bitwarden Secrets Manager at run time and stay
 off Git.
+
+## Rebuild with Ansible
+
+Ansible does the host preparation that `user-data` and the manual steps otherwise do,
+and puts a restic snapshot back on disk. It starts no container, and `bootstrap.sh`
+still runs the same way afterwards. Rock runs it from his workstation; it has not
+been run yet, so use the first-run order in [`ansible/README.md`](../ansible/README.md#first-run-in-this-order)
+(lint, syntax-check, then a spare card) before relying on it.
+
+1. Flash with the minimal cloud-init: `just render NODE`, then `just stage NODE MOUNT`
+   (`host/cloud-init/`). The old `host/<node>/user-data` files stay as they are.
+2. First boot. Check the new SSH host key out of band, remove the stale `known_hosts`
+   entry, then `just ping HOST`.
+3. `just first-run HOST COMMIT` (base OS, SSH hardening, Docker Engine, repo clone,
+   directories, bws, firewall files, DNS fallback).
+4. `just set-sudo-password HOST`, then `just finalize HOST` with a second SSH session open.
+5. If data is needed: `just restore-list`, `just restore-dry-run`, `just restore`
+   ([runbook Part E](../docs/runbooks/backrest-backup-restore.md#part-e-whole-node-restore-rebuilding-a-node-step-5)).
+   This is checklist step 5; it needs no Tailscale and no infrastructure join.
+6. Continue the [checklist](../infrastructure/README.md#rebuilding-a-node) from step 6:
+   `bootstrap.sh`, revoke the token, Dockhand, then `just nfs-enable pi-b` on core.
+
+What each path still covers:
+
+| Task | Ansible path | Still `bootstrap.sh` or manual |
+|---|---|---|
+| Flash, first boot, sudo password | `just stage`; `just set-sudo-password`, `just finalize` | The card, the console and the host-key check |
+| OS settings, SSH hardening, Docker Engine, repo clone, bws, firewall files, DNS fallback, NFS package | roles `common`, `ssh_hardening`, `docker_engine`, `homelab_repo`, `dockhand_prereqs`, `firewall_units`, `dns_fallback`, `core_nfs` | the same steps in `user-data` and "Install bws 2.1.0" on the manual path |
+| Bind-mount directories | role `host_dirs` | Ownership of ntfy and Paperless paths (`bootstrap.sh` accounts step) |
+| Accounts and IDs, Docker networks, firewall enable and `firewall.env`, port-53 check, Tailscale, Dockhand start | none | `bootstrap.sh` only |
+| NFS server start | `just nfs-enable pi-b` | after `bootstrap.sh` applied the firewall |
+| Data restore | `just restore-*` | Databases from dumps, token files and revocations (runbook Part E) |
+| Dockhand UI, providers, stack deploys, Zoraxy rules, ntfy users, Backrest plans | none | checklist steps 8 and 9 |
+
+**Exit condition for keeping both paths.** The old `user-data` files are the only
+fully working rebuild path that has been exercised, so they stay until the Ansible
+path has been run end to end once. After one successful rebuild on the new path
+(stage, first-run, finalize, bootstrap, verify), either a follow-up change removes
+the old `host/<node>/user-data` files and rewrites the pointers, or Rock decides in
+his own words to keep both. The two paths repeat a few settings (SSH drop-in,
+`daemon.json`, DNS fallback, directory lists, the Docker key fingerprint, the bws
+pins). `just check` compares the Docker key fingerprint, the bws pins, the Quad9
+addresses and the directory lists, and fails on drift; the rest is kept in step by hand.
 
 ## sudo after first boot
 
@@ -380,4 +426,4 @@ point `/etc/resolv.conf` back with
 ## Not here yet
 
 - **Hawser on core.** Dockhand reaches core through Hawser. Its token is root-equivalent on core and gets a separate security review before anything here installs or firewalls it.
-- **`--restore-prep`** and the `restore-<node>` projects come with the restore runbook.
+- **`--restore-prep`** and the `restore-<node>` projects: still reserved. `just restore` (see [Rebuild with Ansible](#rebuild-with-ansible)) is how data gets back at checklist step 5.
