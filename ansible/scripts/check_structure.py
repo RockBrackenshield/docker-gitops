@@ -138,8 +138,6 @@ ALLOWED_REG_AFTER = re.compile(
     r"^\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
     r"|^\['(?:rc|stdout|stdout_lines|stderr|stderr_lines)'\]"
     r'|^\["(?:rc|stdout|stdout_lines|stderr|stderr_lines)"\]'
-    r"|^\.results(?:\s|\}\}|$|,|\|)"
-    r"|^\.results\[\d+\]\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
 )
 
 
@@ -510,6 +508,14 @@ for where, ts in all_task_groups:
         # Skip the secret task's own `register:` key (it is a name, not a use).
         use = dict(t)
         use.pop("register", None)
+        # Looping over <secret register>.results is the loop source only.
+        # The same string in a debug or assert message is still checked.
+        loop_val = use.get("loop")
+        if isinstance(loop_val, str) and secret_regs and re.fullmatch(
+            r"\{\{\s*(?:" + "|".join(re.escape(n) for n in sorted(secret_regs)) + r")\.results\s*\}\}",
+            loop_val.strip(),
+        ):
+            use.pop("loop", None)
         for s in strings(use):
             for name in secret_regs:
                 refs = forbidden_reg_refs(s, name)
@@ -680,6 +686,15 @@ if re.search(r'loop:\s*"\{\{\s*restic_restore_commands\s*\[', restore_text):
 if re.search(r"""(?:--include=|['\"]--include['\"]|map\([^\n]*'--include=')""", restore_text):
     err("restic_restore", "restore must not pass --include")
 
+COUNT_ASSERT = (
+    "restic_restore_commands | length == restic_restore_paths_clean | length"
+)
+PATHS_ASSERT = (
+    "restic_restore_commands | map(attribute='path') | list == restic_restore_paths_clean"
+)
+if COUNT_ASSERT not in restore_text or PATHS_ASSERT not in restore_text:
+    err("restic_restore", "must assert one argv per include")
+
 
 # Route A: normal install is present; latest only when docker_engine_upgrade.
 if "docker_engine_upgrade: false" not in docker_def:
@@ -703,6 +718,32 @@ for name in ("playbooks/docker.yml", "playbooks/base.yml", "site.yml"):
     txt = pth.read_text() if pth.is_file() else ""
     if "docker_engine_upgrade: true" in txt:
         err(name, "must not enable docker_engine_upgrade")
+
+
+# The count assert must be unconditional, and must sit before the restore command.
+def _restore_tasks():
+    out = []
+    for pth, ds in docs.items():
+        if not pth.as_posix().endswith("restic_restore/tasks/restore.yml"):
+            continue
+        for d in ds:
+            out.extend(iter_tasks(d if isinstance(d, list) else [d]))
+    return out
+
+_rt = _restore_tasks()
+_count_i = _restore_i = None
+for i, task in enumerate(_rt):
+    name = task.get("name", "")
+    if name == "Assert one restic argv per include, in the same order":
+        _count_i = i
+        if "when" in task:
+            err("restic_restore", "one-argv-per-include assert must be unconditional")
+    if name == "Restore (dry run lists what would change; a real run writes to disk)":
+        _restore_i = i
+if _count_i is None:
+    err("restic_restore", "must assert one argv per include")
+elif _restore_i is not None and _count_i > _restore_i:
+    err("restic_restore", "one-argv-per-include assert must run before the restore command")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

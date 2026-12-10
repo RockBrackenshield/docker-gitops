@@ -100,6 +100,18 @@
     restic_restore_commands: "{{ restic_restore_commands + [{'path': item, 'argv': [restic_restore_wrapper, 'restore', restic_restore_snapshot ~ ':' ~ item, '--target', item, '--overwrite', 'never', '--no-cache', '--no-lock'] + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else []) + (restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item | regex_escape), '--exclude=') | list)}] }}"
   loop: "{{ restic_restore_paths_clean }}"
 
+- name: Assert one restic argv per include, in the same order
+  # An empty or short command list would skip both the exclude assert and
+  # the restore loop, and the play would succeed without restoring.
+  ansible.builtin.assert:
+    that:
+      - restic_restore_commands | length == restic_restore_paths_clean | length
+      - restic_restore_commands | map(attribute='path') | list == restic_restore_paths_clean
+    fail_msg: >-
+      restic_restore_commands does not have exactly one argv per path in
+      restic_restore_paths_clean (same order). Refusing to continue.
+    quiet: true
+
 - name: Assert every required exclude for each include appears in its argv
   # Recomputed from the hard-exclude list, not from the list used to build
   # the argv, so a dropped --exclude fails here.

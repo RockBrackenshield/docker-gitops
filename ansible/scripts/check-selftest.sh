@@ -697,5 +697,29 @@ out=$(cd "$work" && PYTHONPATH="$work/stub" bash ansible/scripts/check.sh 2>&1) 
   if grep -qF "PyYAML is required" <<<"$out"; then echo "ok    PyYAML missing fails closed"; pass=$((pass + 1))
   else echo "FAIL  PyYAML missing: no message"; echo "$out"; failed=$((failed + 1)); fi; }
 
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+needle = "      - restic_restore_commands | length == restic_restore_paths_clean | length\n"
+if needle not in t:
+    raise SystemExit("count assert not found")
+p.write_text(t.replace(needle, "", 1))
+EOF
+expect_fail "one-argv-per-include count assert removed" "must assert one argv per include"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+t += """
+- name: probe leak results
+  ansible.builtin.debug:
+    msg: "{{ restic_restore_run.results }}"
+"""
+p.write_text(t)
+EOF
+expect_fail "debug prints secret register .results" "uses restic_restore_run other than .rc/.stdout/.stderr"
+
 echo "check-selftest: $pass ok, $failed failed"
 [ "$failed" -eq 0 ]
