@@ -3,8 +3,8 @@ docker_apt_key_url: https://download.docker.com/linux/debian/gpg
 docker_apt_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 docker_apt_repo_url: https://download.docker.com/linux/debian
 # Docker Engine major hold (Rock, Dec 6, 2026, 7:12 and 7:33 AM ET).
-# Set from `docker version` Server Version on the nodes (Infra 29.9.2,
-# Core 29.9.3). Changing major is this one line; the role rewrites
+# Set from `docker version` Server Version on the nodes (major 29 on
+# both). Changing major is this one line; the role rewrites
 # /etc/apt/preferences.d/docker-ce-major. The role still fails closed if
 # this is unset or not an integer, or if installed docker-ce is already
 # on a newer major.

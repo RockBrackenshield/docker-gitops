@@ -117,6 +117,25 @@
     update_cache: true
   when: docker_repo is changed
 
+- name: Read the installed docker-ce version, if any
+  # Not installed is OK (fresh node). A version already above the hold
+  # must fail loudly rather than leave the node as-is without a message.
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, -f, '${Version}', docker-ce]
+  register: docker_ce_installed
+  changed_when: false
+  failed_when: false
+
+- name: Assert the installed docker-ce major is not above docker_engine_major
+  ansible.builtin.assert:
+    that:
+      - docker_ce_installed.rc != 0 or docker_ce_installed.stdout | trim | length == 0 or (docker_ce_installed.stdout | trim | regex_replace('^[0-9]+:', '')).split('.')[0] | int <= docker_engine_major | int
+    fail_msg: >-
+      Installed docker-ce is already on a newer major than docker_engine_major.
+      Refusing to continue. Set docker_engine_major to the installed major,
+      or leave this node as it is. apt will not downgrade (pin priority 990).
+    quiet: true
+
 - name: Write the Docker Engine major hold (rewritten every run)
   # First specific-form record wins (apt_preferences(5)). 990 on 5:<major>.*
   # plus -1 on every other version of these packages keeps apt upgrade and
@@ -143,25 +162,6 @@
   ansible.builtin.apt:
     update_cache: true
   when: docker_repo is changed or docker_pin is changed
-
-- name: Read the installed docker-ce version, if any
-  # Not installed is OK (fresh node). A version already above the hold
-  # must fail loudly rather than leave the node as-is without a message.
-  ansible.builtin.command:
-    argv: [dpkg-query, -W, -f, '${Version}', docker-ce]
-  register: docker_ce_installed
-  changed_when: false
-  failed_when: false
-
-- name: Assert the installed docker-ce major is not above docker_engine_major
-  ansible.builtin.assert:
-    that:
-      - docker_ce_installed.rc != 0 or docker_ce_installed.stdout | trim | length == 0 or (docker_ce_installed.stdout | trim | regex_replace('^[0-9]+:', '')).split('.')[0] | int <= docker_engine_major | int
-    fail_msg: >-
-      Installed docker-ce is already on a newer major than docker_engine_major.
-      Refusing to continue. Set docker_engine_major to the installed major,
-      or leave this node as it is. apt will not downgrade (pin priority 990).
-    quiet: true
 
 - name: Install Docker packages (present; site and first-run do not upgrade)
   # Installs exactly docker-ce, docker-ce-cli, containerd.io,

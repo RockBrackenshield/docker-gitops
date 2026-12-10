@@ -144,8 +144,8 @@ ET). `just upgrade-docker HOST` (with `[confirm]`) runs
 major hold. Compose *image* digests in the stacks are unchanged.
 
 `docker_engine_major` in `inventory/group_vars/docker_hosts.yml` is `29`,
-from `docker version` Server Version on the nodes (Infra 29.9.2, Core
-29.9.3; Rock, Dec 6, 2026, 7:12 and 7:33 AM ET). The role fails closed if
+from `docker version` Server Version on the nodes (major 29 on both;
+Rock, Dec 6, 2026, 7:12 and 7:33 AM ET). The role fails closed if
 it is unset or not an integer, or if installed `docker-ce` is already on
 a newer major. Moving to a new major is that one variable. Confirm it on
 a node with:

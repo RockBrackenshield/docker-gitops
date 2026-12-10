@@ -600,8 +600,13 @@ if "is match('^[1-9][0-9]*\\Z')" not in docker_text:
     err("docker_engine", "integer assert is missing")
 if "already on a newer major than docker_engine_major" not in docker_text:
     err("docker_engine", "above-major assert is missing")
-if "docker_engine_pin_file: /etc/apt/preferences.d/docker-ce-major" not in docker_def:
-    err("docker_engine", "pin-file dest name must be /etc/apt/preferences.d/docker-ce-major")
+if not re.search(
+    r"(?m)^docker_engine_pin_file: /etc/apt/preferences\.d/docker-ce-major$",
+    docker_def,
+):
+    err("docker_engine", "pin-file dest name must be exactly /etc/apt/preferences.d/docker-ce-major")
+if 'dest: "{{ docker_engine_pin_file }}"' not in docker_text:
+    err("docker_engine", "pin task dest must be {{ docker_engine_pin_file }}")
 
 restore_text = restore_yml.read_text() if restore_yml.is_file() else ""
 # Ancestor assert must require rc == 0 and stdout ok, together
@@ -744,6 +749,79 @@ if _count_i is None:
     err("restic_restore", "must assert one argv per include")
 elif _restore_i is not None and _count_i > _restore_i:
     err("restic_restore", "one-argv-per-include assert must run before the restore command")
+
+
+# Exact pin filename also in the copy dest if someone inlines it, and
+# above-major assert must be the real comparison, unconditional, and
+# before the pin rewrite. docker_engine_upgrade: true only in the upgrade playbook.
+ABOVE = (
+    "docker_ce_installed.rc != 0 or docker_ce_installed.stdout | trim | length == 0 or "
+    "(docker_ce_installed.stdout | trim | regex_replace('^[0-9]+:', '')).split('.')[0] | int "
+    "<= docker_engine_major | int"
+)
+
+def _docker_tasks():
+    out = []
+    for pth, ds in docs.items():
+        if not pth.as_posix().endswith("roles/docker_engine/tasks/main.yml"):
+            continue
+        for d in ds:
+            if isinstance(d, list):
+                out.extend(iter_tasks(d))
+    return out
+
+_dt = _docker_tasks()
+_above_i = _pin_i = None
+for i, task in enumerate(_dt):
+    name = task.get("name", "")
+    if name == "Assert the installed docker-ce major is not above docker_engine_major":
+        _above_i = i
+        if "when" in task:
+            err("docker_engine", "above-major assert must be unconditional")
+        conds = task.get("ansible.builtin.assert", {}).get("that", [])
+        if isinstance(conds, str):
+            conds = [conds]
+        joined = " ".join(str(c) for c in conds)
+        if ABOVE not in joined or " or true" in joined.lower():
+            err("docker_engine", "above-major assert is missing or neutered")
+    if name == "Write the Docker Engine major hold (rewritten every run)":
+        _pin_i = i
+        dest = task.get("ansible.builtin.copy", {}).get("dest")
+        if dest != "{{ docker_engine_pin_file }}":
+            err("docker_engine", "pin task dest must be {{ docker_engine_pin_file }}")
+if _above_i is None:
+    err("docker_engine", "above-major assert is missing")
+elif _pin_i is not None and _above_i > _pin_i:
+    err("docker_engine", "above-major assert must run before the pin rewrite")
+
+# docker_engine_upgrade enabled only in playbooks/upgrade-docker.yml.
+_upgrade_files = [pth for pth in ROOT.rglob("*") if pth.is_file()]
+_jf = ROOT.parent / "justfile"
+if _jf.is_file():
+    _upgrade_files.append(_jf)
+for pth in _upgrade_files:
+    if pth.suffix not in {".yml", ".yaml", ".cfg"} and pth.name != "justfile":
+        continue
+    if "scripts" in pth.parts and pth.name.startswith("check"):
+        continue
+    try:
+        rel = pth.relative_to(ROOT).as_posix()
+    except ValueError:
+        rel = pth.name
+    text = pth.read_text(errors="replace")
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if "docker_engine_upgrade" not in line:
+            continue
+        if rel == "playbooks/upgrade-docker.yml" and "docker_engine_upgrade: true" in line:
+            continue
+        if rel == "roles/docker_engine/defaults/main.yml" and "docker_engine_upgrade: false" in line:
+            continue
+        if rel == "roles/docker_engine/tasks/main.yml" and "when:" in line:
+            continue
+        if re.search(r"docker_engine_upgrade\s*[:=]\s*true", line) or "-e" in line and "docker_engine_upgrade" in line:
+            err(rel, "docker_engine_upgrade may be true only in playbooks/upgrade-docker.yml")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

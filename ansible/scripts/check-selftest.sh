@@ -721,5 +721,90 @@ p.write_text(t)
 EOF
 expect_fail "debug prints secret register .results" "uses restic_restore_run other than .rc/.stdout/.stderr"
 
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/defaults/main.yml")
+t = p.read_text()
+t2 = t.replace("docker-ce-major", "docker-ce-major.bak", 1)
+if t2 == t:
+    raise SystemExit("pin name not found")
+p.write_text(t2)
+EOF
+expect_fail "pin filename .bak in defaults" "pin-file dest name must be exactly"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+t2 = t.replace("install_recommends: false", "install_recommends: true", 1)
+if t2 == t:
+    raise SystemExit("install_recommends not found")
+p.write_text(t2)
+EOF
+expect_fail "install_recommends true" "install_recommends"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+t2 = t.replace("<= docker_engine_major | int", "<= docker_engine_major | int or true", 1)
+if t2 == t:
+    raise SystemExit("above-major comparison not found")
+p.write_text(t2)
+EOF
+expect_fail "above-major assert neutered" "above-major assert is missing or neutered"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/inventory/group_vars/docker_hosts.yml")
+p.write_text(p.read_text() + "\ndocker_engine_upgrade: true\n")
+EOF
+expect_fail "docker_engine_upgrade true in group_vars" "docker_engine_upgrade may be true only in playbooks/upgrade-docker.yml"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "justfile")
+t = p.read_text()
+needle = "ansible-playbook site.yml --limit {{ quote(host) }} -e homelab_repo_commit={{ quote(commit) }} --ask-become-pass"
+if needle not in t:
+    raise SystemExit("site recipe not found")
+p.write_text(t.replace(needle, needle.replace("--ask-become-pass", "-e docker_engine_upgrade=true --ask-become-pass"), 1))
+EOF
+expect_fail "docker_engine_upgrade=true on just site" "docker_engine_upgrade may be true only in playbooks/upgrade-docker.yml"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/ansible.cfg")
+t = p.read_text()
+t2 = t.replace("StrictHostKeyChecking=accept-new", "StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null", 1)
+if t2 == t:
+    raise SystemExit("ssh_args not found")
+p.write_text(t2)
+EOF
+expect_fail "UserKnownHostsFile=/dev/null" "UserKnownHostsFile"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/ansible.cfg")
+t = p.read_text()
+t2 = t.replace("StrictHostKeyChecking=accept-new", "StrictHostKeyChecking no", 1)
+if t2 == t:
+    raise SystemExit("accept-new not found")
+p.write_text(t2)
+EOF
+expect_fail "StrictHostKeyChecking space no" "StrictHostKeyChecking"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/inventory/group_vars/all.yml")
+t = p.read_text()
+t2 = t.replace("StrictHostKeyChecking=accept-new", "StrictHostKeyChecking=no", 1)
+if t2 == t:
+    raise SystemExit("inventory accept-new not found")
+p.write_text(t2)
+EOF
+expect_fail "StrictHostKeyChecking=no in inventory" "StrictHostKeyChecking"
+
 echo "check-selftest: $pass ok, $failed failed"
 [ "$failed" -eq 0 ]

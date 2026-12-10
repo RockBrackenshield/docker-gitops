@@ -21,7 +21,7 @@ hits=$(agrep '(\bdocker[[:space:]]+(compose|run|start|network|exec|pull|up)\b|co
 #    facts, no SSH passwords, no addresses, no host-key checking off, no log file.
 for pat in 'become_method[[:space:]]*[:=][[:space:]]*["'"'"']?su\b' '^[[:space:]]*async[[:space:]]*:' '^[[:space:]]*poll[[:space:]]*:' \
            'getent[[:space:]]+shadow|database:[[:space:]]*shadow|/etc/shadow' 'cacheable' 'ansible_(ssh_)?pass(word)?\b' \
-           'ansible_host[[:space:]]*:' 'StrictHostKeyChecking=no' 'host_key_checking[[:space:]]*=[[:space:]]*(False|false|no|off|0)' '^[[:space:]]*log_path' 'callbacks_enabled'; do
+           'ansible_host[[:space:]]*:' 'StrictHostKeyChecking[[:space:]]*=?[[:space:]]*no\b' 'UserKnownHostsFile[[:space:]]*=?[[:space:]]*/dev/null' 'install_recommends[[:space:]]*:[[:space:]]*true\b' 'host_key_checking[[:space:]]*=[[:space:]]*(False|false|no|off|0)' '^[[:space:]]*log_path' 'callbacks_enabled'; do
   hits=$(agrep "$pat")
   [ -z "$hits" ] || bad "forbidden pattern /$pat/:"$'\n'"$hits"
 done
