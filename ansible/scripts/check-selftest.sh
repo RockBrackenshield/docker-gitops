@@ -806,5 +806,146 @@ p.write_text(t2)
 EOF
 expect_fail "StrictHostKeyChecking=no in inventory" "StrictHostKeyChecking"
 
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+p.write_text(p.read_text() + """
+- name: probe loop results no label
+  ansible.builtin.debug:
+    msg: "{{ item.rc }}"
+  loop: "{{ restic_restore_run.results }}"
+  no_log: true
+""")
+EOF
+expect_fail "loop over secret .results, missing label" "uses restic_restore_run other than .rc/.stdout/.stderr"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+p.write_text(p.read_text() + """
+- name: probe loop results no no_log
+  ansible.builtin.debug:
+    msg: "{{ item.rc }}"
+  loop: "{{ restic_restore_run.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+""")
+EOF
+expect_fail "loop over secret .results, missing no_log" "uses restic_restore_run other than .rc/.stdout/.stderr"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+p.write_text(p.read_text() + """
+- name: probe loop results label and no_log
+  ansible.builtin.debug:
+    msg: ok
+  loop: "{{ restic_restore_run.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+  no_log: true
+""")
+EOF
+expect_fail "loop over secret .results even with label and no_log" "uses restic_restore_run other than .rc/.stdout/.stderr"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "      - (restic_hard_excludes_clean | select('match', '^' ~ (item.path | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item.path | regex_escape), '--exclude=') | list | difference(item.argv)) | length == 0\n"
+if old not in t:
+    raise SystemExit("exclude cond missing")
+p.write_text(t.replace(old, old.rstrip("\n") + " or true\n", 1))
+EOF
+expect_fail "exclude assert neutered with or true" "exclude assert is neutered"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Assert every required exclude for each include appears in its argv\n"
+if old not in t:
+    raise SystemExit("exclude task missing")
+p.write_text(t.replace(old, old + "  when: false\n", 1))
+EOF
+expect_fail "exclude assert skipped with when false" "exclude assert must be unconditional"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "      - item.argv[4] == item.path\n"
+if old not in t:
+    raise SystemExit("target assert missing")
+p.write_text(t.replace(old, "      - item.argv[4] == '/'\n", 1))
+EOF
+expect_fail "target assert drifted from include path" "exclude assert must require --target equal to the include path"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "'--target', item,"
+if old not in t:
+    raise SystemExit("built target missing")
+p.write_text(t.replace(old, "'--target', '/',", 1))
+EOF
+expect_fail "built --target drifted from include path" "built argv must set --target to the include path"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = ", '--overwrite', 'never'"
+if old not in t:
+    raise SystemExit("overwrite missing")
+p.write_text(t.replace(old, "", 1))
+EOF
+expect_fail "built argv drops --overwrite never" "built argv must pass --overwrite never"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = ", '--no-lock'"
+# first --no-lock may be stats. replace restore builder occurrence only
+idx = t.find("Build one restic argv per include")
+if idx < 0:
+    raise SystemExit("builder missing")
+head, tail = t[:idx], t[idx:]
+if old not in tail:
+    raise SystemExit("no-lock missing in builder")
+p.write_text(head + tail.replace(old, "", 1))
+EOF
+expect_fail "built argv drops --no-lock" "built argv must pass --no-lock"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+old = '    mode: "0644"\n'
+# pin copy is the one before content managed by docker_engine
+idx = t.find("Write the Docker Engine major hold")
+if idx < 0:
+    raise SystemExit("pin task missing")
+head, tail = t[:idx], t[idx:]
+if old not in tail:
+    raise SystemExit("mode missing")
+p.write_text(head + tail.replace(old, '    mode: "0666"\n', 1))
+EOF
+expect_fail "pin copy mode not 0644" "pin copy mode must be 0644"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/docker_engine/tasks/main.yml")
+t = p.read_text()
+old = "      Package: docker-ce docker-ce-cli docker-ce-rootless-extras\n"
+if t.count(old) < 1:
+    raise SystemExit("package line missing")
+p.write_text(t.replace(old, "      Package: docker-ce docker-ce-cli\n", 1))
+EOF
+expect_fail "first pin stanza drops rootless-extras" "first pin stanza must name docker-ce-rootless-extras"
+
 echo "check-selftest: $pass ok, $failed failed"
 [ "$failed" -eq 0 ]

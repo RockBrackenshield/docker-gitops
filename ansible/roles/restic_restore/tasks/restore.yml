@@ -144,15 +144,16 @@
   failed_when: false
 
 - name: Assert restic succeeded
+  # No loop over the secret register's .results: the default loop label
+  # prints the whole item (restic stdout/stderr, and possibly stdin).
   ansible.builtin.assert:
-    that: item.rc == 0
+    that:
+      - restic_restore_run.results | map(attribute='rc') | reject('equalto', 0) | list | length == 0
     fail_msg: >-
-      restic restore failed (rc {{ item.rc }}). Stderr is omitted because restic can
-      print the repository URL; rerun by hand for detail.
+      restic restore failed (rc {{ restic_restore_run.results | map(attribute='rc') | list }}).
+      Stderr is omitted because restic can print the repository URL; rerun by hand for detail.
     quiet: true
-  loop: "{{ restic_restore_run.results }}"
 
-- name: Show the end of restic's output
+- name: Show each restore path and restic rc
   ansible.builtin.debug:
-    msg: "{{ item.stdout_lines[-15:] }}"
-  loop: "{{ restic_restore_run.results }}"
+    msg: "{{ restic_restore_commands | map(attribute='path') | zip(restic_restore_run.results | map(attribute='rc')) | list }}"

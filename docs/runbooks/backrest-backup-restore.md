@@ -221,7 +221,7 @@ Then, in the existing order: recreate `/srv/backrest/secrets/ntfy-token` on both
 **Verify:**
 
 - `restore-dry-run` and `restore` end with restic's summary and a zero exit; the play ends with no failed task.
-- `sudo find <PATH> -mindepth 1 | head` shows the files for each path in `restic_restore_paths`; `sudo stat -c '%U:%G %a' /srv /srv/homelab` still shows the modes the node had before. UNVERIFIED: restic may also apply the snapshot's metadata to directories above the included paths; if it did, correct them (`host/*/user-data` has the intended modes).
+- `sudo find <PATH> -mindepth 1 | head` shows the files for each path in `restic_restore_paths`; `sudo stat -c '%U:%G %a' /srv /srv/homelab` still shows the modes the node had before. Malis verified from the restic v0.18.1 source (review of 3316528, sha256 6412ea176de32912dbc970c41cdaacfb9d2880d51be1a371867be9f1cb280eda) that restic leaves parent directories alone when the subfolder is the target: the target root has no node, so the host's parent metadata stays.
 - `docker ps` shows only what bootstrap started (Tailscale, Dockhand on infrastructure; nothing on core).
 - The repository password and keys are not in a file on the node, in `ps`, or in shell history. The wrapper `/usr/local/sbin/homelab-restic-stdin` is gone.
 

@@ -138,6 +138,9 @@ ALLOWED_REG_AFTER = re.compile(
     r"^\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
     r"|^\['(?:rc|stdout|stdout_lines|stderr|stderr_lines)'\]"
     r'|^\["(?:rc|stdout|stdout_lines|stderr|stderr_lines)"\]'
+    # B3: a loop over <secret>.results prints the whole item as its label.
+    # Only the rc projection is allowed, and never as a loop source.
+    r"|^\.results\s*\|\s*map\(\s*attribute\s*=\s*['\"]rc['\"]\s*\)"
 )
 
 
@@ -508,14 +511,6 @@ for where, ts in all_task_groups:
         # Skip the secret task's own `register:` key (it is a name, not a use).
         use = dict(t)
         use.pop("register", None)
-        # Looping over <secret register>.results is the loop source only.
-        # The same string in a debug or assert message is still checked.
-        loop_val = use.get("loop")
-        if isinstance(loop_val, str) and secret_regs and re.fullmatch(
-            r"\{\{\s*(?:" + "|".join(re.escape(n) for n in sorted(secret_regs)) + r")\.results\s*\}\}",
-            loop_val.strip(),
-        ):
-            use.pop("loop", None)
         for s in strings(use):
             for name in secret_regs:
                 refs = forbidden_reg_refs(s, name)
@@ -822,6 +817,75 @@ for pth in _upgrade_files:
             continue
         if re.search(r"docker_engine_upgrade\s*[:=]\s*true", line) or "-e" in line and "docker_engine_upgrade" in line:
             err(rel, "docker_engine_upgrade may be true only in playbooks/upgrade-docker.yml")
+
+
+# Low-severity mutation gaps (Malis review of 3316528, appendix):
+# neutered exclude assert, target/subfolder drift, --overwrite never,
+# --no-lock, pin-file mode, first-stanza rootless-extras.
+
+def _restore_tasks():
+    pth = ROOT / "roles" / "restic_restore" / "tasks" / "restore.yml"
+    if not pth.is_file():
+        return []
+    data = yaml.safe_load(pth.read_text())
+    if not isinstance(data, list):
+        return []
+    return list(iter_tasks(data))
+
+_EXCL_NAME = "Assert every required exclude for each include appears in its argv"
+_excl = [t for t in _restore_tasks() if t.get("name") == _EXCL_NAME]
+if not _excl:
+    err("restic_restore", "exclude assert task is missing")
+else:
+    task = _excl[0]
+    if "when" in task:
+        err("restic_restore", "exclude assert must be unconditional")
+    conds = (task.get("ansible.builtin.assert") or {}).get("that", [])
+    if isinstance(conds, str):
+        conds = [conds]
+    joined = "\n".join(str(c) for c in conds)
+    if " or true" in joined.lower():
+        err("restic_restore", "exclude assert is neutered")
+    if not any(EXCLUDE_ASSERT in str(c) and str(c).rstrip().endswith("| length == 0") for c in conds):
+        err("restic_restore", "exclude assert must fail when a required exclude is missing")
+    for needle, msg in (
+        ("item.argv[2] == (restic_restore_snapshot ~ ':' ~ item.path)",
+         "exclude assert must require snapshot:subfolder equal to the include path"),
+        ("item.argv[3] == '--target'",
+         "exclude assert must require argv --target"),
+        ("item.argv[4] == item.path",
+         "exclude assert must require --target equal to the include path"),
+        ("item.argv | select('match', '^--include') | list | length == 0",
+         "exclude assert must reject --include"),
+    ):
+        if needle not in joined:
+            err("restic_restore", msg)
+
+_build = [t for t in _restore_tasks() if t.get("name") == "Build one restic argv per include"]
+_argv_blob = ""
+if _build:
+    _argv_blob = "\n".join(strings(_build[0]))
+if "'--target', item," not in _argv_blob:
+    err("restic_restore", "built argv must set --target to the include path")
+if "restic_restore_snapshot ~ ':' ~ item" not in _argv_blob:
+    err("restic_restore", "built argv must use snapshot:subfolder for the include path")
+if "'--overwrite', 'never'" not in _argv_blob:
+    err("restic_restore", "built argv must pass --overwrite never")
+if "'--no-lock'" not in _argv_blob:
+    err("restic_restore", "built argv must pass --no-lock")
+
+for task in _docker_tasks():
+    if task.get("name") != "Write the Docker Engine major hold (rewritten every run)":
+        continue
+    copy = task.get("ansible.builtin.copy") or {}
+    if str(copy.get("mode")) != "0644":
+        err("docker_engine", "pin copy mode must be 0644")
+    content = str(copy.get("content") or "")
+    stanzas = re.findall(r"(?m)^Package:.*$", content)
+    if not stanzas or "docker-ce-rootless-extras" not in stanzas[0]:
+        err("docker_engine", "first pin stanza must name docker-ce-rootless-extras")
+    if len(stanzas) < 2 or any("docker-ce-rootless-extras" not in s for s in stanzas):
+        err("docker_engine", "every pin stanza must name docker-ce-rootless-extras")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")
