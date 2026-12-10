@@ -211,16 +211,19 @@ The B2 application key used for this restore is **read and list only**, scoped t
 **Order.** The repository is on the internet, so this step does not need Tailscale or the infrastructure node's join, on either node. Run it after `just finalize` (it asks for the sudo password) and before step 8, while the data directories are still empty:
 
 1. `just restore-list pi-a` (or `pi-b`). Pick a snapshot id.
-2. `just restore-dry-run pi-a <SNAPSHOT_ID>`. Read the list of files it would create.
+2. `just restore-dry-run pi-a <SNAPSHOT_ID>`. Read the filtered restic stdout the play prints (dry-run `-vv` lines such as `restored` / `updated` / `unchanged`, and the summary). Lines that look like a repository location (`s3:`, `b2:`, `rest:`, `sftp:`, `://`, `repository`) are dropped before printing. Stderr is not printed.
 3. `just restore pi-a <SNAPSHOT_ID> <SNAPSHOT_ID>`. Retype the snapshot id as the third argument (there is no default); the recipe refuses a mismatch. Then confirm at the prompt.
 
 **Does bootstrap write into the restore paths?** Not file contents. `host/bootstrap.sh` starts Tailscale and Dockhand on the infrastructure node, and nothing on core (`run_bootstrap`, the `steps` arrays). Tailscale writes `/srv/homelab/tailscale/state` and Dockhand writes `/srv/homelab/dockhand/data`; both are hard-excluded and are passed as `--exclude=/tailscale` and `--exclude=/dockhand` on the `/srv/homelab` snapshot:subfolder run. The port-53 step only checks. The `accounts` step does touch directory metadata: on infrastructure it runs `install -d -o ntfy -g ntfy -m 0700` on `/srv/homelab/ntfy` and `ntfy/attachments`; on core it creates the Paperless directories, runs `chown -R` on `/srv/homelab/paperless` if that directory's owner differs from `PAPERLESS_UID:PAPERLESS_GID`, and sets modes on `data`, `media`, `export`, `dump` and `consume`. It is safe either side of the restore: the restore only refuses files (not empty directories), and bootstrap re-applies owner and mode afterwards (`chown -R` would also re-own restored Paperless files to that same ID, which is the intended owner). AdGuard, Zoraxy, ntfy and Backrest are started by Dockhand at step 8, so their directories are empty at restore time. Core's restore does not depend on the infrastructure join. UNVERIFIED: core's DNS comes from DHCP and may use the infrastructure node's AdGuard; if the restore reports it cannot resolve the repository host, fix name resolution first (the `dns_fallback` role adds Quad9 as a fallback).
 
 Then, in the existing order: recreate `/srv/backrest/secrets/ntfy-token` on both nodes before the Backrest stack is started (step 9 in the checklist, `infrastructure/README.md` §7.1); load the databases from the restored dumps (Part C for Paperless; RomM's database comes back by importing `/srv/romm/dump` after the stack is up, which Rock does by hand); do Part D2 and the lost-card rotations in `bws-token-rotation.md` for any secret that changed after the snapshot date.
 
+- Confirm nothing else prunes that repository during a restore (restic runs --no-lock with a read-only key).
+- After an interrupted restore, empty the targets and rerun; restic_restore_force only adds missing files and does not repair partial ones.
+
 **Verify:**
 
-- `restore-dry-run` and `restore` end with restic's summary and a zero exit; the play ends with no failed task.
+- `restore-dry-run` and `restore` print restic's stdout, with repository-location lines filtered out, plus each path and its rc; the success assert requires every rc to be 0, so the play ends with no failed task.
 - `sudo find <PATH> -mindepth 1 | head` shows the files for each path in `restic_restore_paths`; `sudo stat -c '%U:%G %a' /srv /srv/homelab` still shows the modes the node had before. Malis verified from the restic v0.18.1 source (review of 3316528, sha256 6412ea176de32912dbc970c41cdaacfb9d2880d51be1a371867be9f1cb280eda) that restic leaves parent directories alone when the subfolder is the target: the target root has no node, so the host's parent metadata stays.
 - `docker ps` shows only what bootstrap started (Tailscale, Dockhand on infrastructure; nothing on core).
 - The repository password and keys are not in a file on the node, in `ps`, or in shell history. The wrapper `/usr/local/sbin/homelab-restic-stdin` is gone.

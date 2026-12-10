@@ -134,13 +134,21 @@ RAW_PATH_LIST_RE = re.compile(
 ALLOWED_PIPE_REGISTERS = frozenset({
     "restic_restore_list", "restic_restore_stats", "restic_restore_run",
 })
+# Direct fields: rc and stdout only. stderr, invocation and to_json are not listed.
+# .results: only the rc projection, or the exact filtered stdout_lines expression
+# used by the single "Show filtered restic stdout" debug. Never a loop source.
+FILTERED_STDOUT_RESULTS = (
+    r"\.results\s*\|\s*map\(\s*attribute\s*=\s*'stdout_lines'\s*\)"
+    r"\s*\|\s*flatten\s*\|\s*reject\(\s*'search'\s*,\s*"
+    r"'\(\?i\)\(s3:\|b2:\|rest:\|sftp:\|://\|repository\)'\s*\)"
+    r"\s*\|\s*list"
+)
 ALLOWED_REG_AFTER = re.compile(
-    r"^\.(?:rc|stdout|stdout_lines|stderr|stderr_lines)\b"
-    r"|^\['(?:rc|stdout|stdout_lines|stderr|stderr_lines)'\]"
-    r'|^\["(?:rc|stdout|stdout_lines|stderr|stderr_lines)"\]'
-    # B3: a loop over <secret>.results prints the whole item as its label.
-    # Only the rc projection is allowed, and never as a loop source.
+    r"^\.(?:rc|stdout|stdout_lines)\b"
+    r"|^\['(?:rc|stdout|stdout_lines)'\]"
+    r'|^\["(?:rc|stdout|stdout_lines)"\]'
     r"|^\.results\s*\|\s*map\(\s*attribute\s*=\s*['\"]rc['\"]\s*\)"
+    r"|^" + FILTERED_STDOUT_RESULTS
 )
 
 
@@ -886,6 +894,88 @@ for task in _docker_tasks():
         err("docker_engine", "first pin stanza must name docker-ce-rootless-extras")
     if len(stanzas) < 2 or any("docker-ce-rootless-extras" not in s for s in stanzas):
         err("docker_engine", "every pin stanza must name docker-ce-rootless-extras")
+
+
+# Non-blocking items from Malis's review of 18675c7.
+
+_STDOUT_NAME = "Show filtered restic stdout"
+_STDOUT_MSG = (
+    "{{ restic_restore_run.results | map(attribute='stdout_lines') | flatten "
+    "| reject('search', '(?i)(s3:|b2:|rest:|sftp:|://|repository)') | list }}"
+)
+_rt = _restore_tasks()
+_stdout_tasks = [t for t in _rt if t.get("name") == _STDOUT_NAME]
+if len(_stdout_tasks) != 1:
+    err("restic_restore", "exactly one filtered stdout debug is required")
+else:
+    st = _stdout_tasks[0]
+    if "loop" in st:
+        err("restic_restore", "filtered stdout debug must not loop")
+    if st.get("no_log") is True:
+        err("restic_restore", "filtered stdout debug must not be no_log")
+    dbg = st.get("ansible.builtin.debug") or {}
+    if dbg.get("msg") != _STDOUT_MSG:
+        err("restic_restore", "filtered stdout debug must use the pinned stdout_lines filter")
+
+# The filtered projection may appear only in that one debug task.
+_filtered_hits = 0
+for tsk in _rt:
+    for s in strings(tsk):
+        if re.search(FILTERED_STDOUT_RESULTS, s):
+            if tsk.get("name") != _STDOUT_NAME:
+                err("restic_restore", "filtered stdout projection is only allowed in the filtered stdout debug")
+            _filtered_hits += 1
+if _stdout_tasks and _filtered_hits == 0:
+    err("restic_restore", "filtered stdout debug must use the pinned stdout_lines filter")
+
+_SUCCESS_NAME = "Assert restic succeeded"
+_RESTORE_NAME = "Restore (dry run lists what would change; a real run writes to disk)"
+_SUCCESS_COND = (
+    "restic_restore_run.results | map(attribute='rc') | reject('equalto', 0) | list | length == 0"
+)
+_names = [t.get("name") for t in _rt]
+_succ = [t for t in _rt if t.get("name") == _SUCCESS_NAME]
+if len(_succ) != 1:
+    err("restic_restore", "success assert is missing")
+else:
+    task = _succ[0]
+    if "when" in task:
+        err("restic_restore", "success assert must be unconditional")
+    if "ignore_errors" in task:
+        err("restic_restore", "success assert must not set ignore_errors")
+    if "failed_when" in task:
+        err("restic_restore", "success assert must not set failed_when")
+    if "loop" in task:
+        err("restic_restore", "success assert must not loop")
+    conds = (task.get("ansible.builtin.assert") or {}).get("that", [])
+    if isinstance(conds, str):
+        conds = [conds]
+    if not any(str(c).strip() == _SUCCESS_COND for c in conds):
+        err("restic_restore", "success assert must end in | length == 0 over the non-zero rc list")
+    if _RESTORE_NAME in _names and _names.index(_SUCCESS_NAME) < _names.index(_RESTORE_NAME):
+        err("restic_restore", "success assert must come after the restore")
+
+if _excl:
+    task = _excl[0]
+    if task.get("loop") != "{{ restic_restore_commands }}":
+        err("restic_restore", "exclude assert must loop restic_restore_commands unchanged")
+    if "ignore_errors" in task:
+        err("restic_restore", "exclude assert must not set ignore_errors")
+    if "failed_when" in task:
+        err("restic_restore", "exclude assert must not set failed_when")
+
+# --overwrite never and --no-lock must be literals in the unconditional base
+# argv, before the dry-run branch, with no toggle.
+_base = ""
+if _build:
+    blob = "\n".join(strings(_build[0]))
+    m = re.search(r"'argv':\s*\[(.*?)\]\s*\+\s*\(", blob, re.S)
+    if m:
+        _base = m.group(1)
+if "'--overwrite', 'never'" not in _base:
+    err("restic_restore", "base argv must contain the literal --overwrite never")
+if "'--no-lock'" not in _base:
+    err("restic_restore", "base argv must contain the literal --no-lock")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

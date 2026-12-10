@@ -947,5 +947,136 @@ p.write_text(t.replace(old, "      Package: docker-ce docker-ce-cli\n", 1))
 EOF
 expect_fail "first pin stanza drops rootless-extras" "first pin stanza must name docker-ce-rootless-extras"
 
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "map(attribute='stdout_lines')"
+if old not in t:
+    raise SystemExit("stdout projection missing")
+p.write_text(t.replace(old, "map(attribute='stderr_lines')", 1))
+EOF
+expect_fail "filtered stdout debug swapped to stderr_lines" "filtered stdout debug must use the pinned stdout_lines filter"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = " | reject('search', '(?i)(s3:|b2:|rest:|sftp:|://|repository)')"
+if old not in t:
+    raise SystemExit("filter missing")
+p.write_text(t.replace(old, "", 1))
+EOF
+expect_fail "filtered stdout debug drops the repository filter" "filtered stdout debug must use the pinned stdout_lines filter"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+start = t.find("- name: Show filtered restic stdout\n")
+if start < 0:
+    raise SystemExit("stdout task missing")
+p.write_text(t[:start])
+EOF
+expect_fail "filtered stdout debug deleted" "exactly one filtered stdout debug is required"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Show filtered restic stdout\n"
+p.write_text(t.replace(old, old + "  loop: \"{{ restic_restore_commands }}\"\n", 1))
+EOF
+expect_fail "filtered stdout debug loops" "filtered stdout debug must not loop"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+start = t.find("- name: Assert restic succeeded\n")
+end = t.find("- name: Show each restore path and restic rc\n")
+if start < 0 or end < 0:
+    raise SystemExit("success assert bounds missing")
+p.write_text(t[:start] + t[end:])
+EOF
+expect_fail "success assert deleted" "success assert is missing"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Assert restic succeeded\n"
+p.write_text(t.replace(old, old + "  when: false\n", 1))
+EOF
+expect_fail "success assert when false" "success assert must be unconditional"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Assert restic succeeded\n"
+p.write_text(t.replace(old, old + "  ignore_errors: true\n", 1))
+EOF
+expect_fail "success assert ignore_errors" "success assert must not set ignore_errors"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "reject('equalto', 0) | list | length == 0"
+if old not in t:
+    raise SystemExit("success cond missing")
+p.write_text(t.replace(old, "reject('equalto', 0) | list | length >= 0", 1))
+EOF
+expect_fail "success assert length >= 0" "success assert must end in | length == 0 over the non-zero rc list"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Assert every required exclude for each include appears in its argv\n"
+# replace its loop
+idx = t.find(old)
+if idx < 0:
+    raise SystemExit("exclude task missing")
+head, tail = t[:idx], t[idx:]
+needle = '  loop: "{{ restic_restore_commands }}"\n'
+if needle not in tail:
+    raise SystemExit("exclude loop missing")
+p.write_text(head + tail.replace(needle, "  loop: []\n", 1))
+EOF
+expect_fail "exclude assert loop emptied" "exclude assert must loop restic_restore_commands unchanged"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Assert every required exclude for each include appears in its argv\n"
+p.write_text(t.replace(old, old + "  ignore_errors: true\n", 1))
+EOF
+expect_fail "exclude assert ignore_errors" "exclude assert must not set ignore_errors"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = "- name: Assert every required exclude for each include appears in its argv\n"
+p.write_text(t.replace(old, old + "  failed_when: false\n", 1))
+EOF
+expect_fail "exclude assert failed_when false" "exclude assert must not set failed_when"
+
+reset; python3 - "$work" <<'EOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1], "ansible/roles/restic_restore/tasks/restore.yml")
+t = p.read_text()
+old = ", '--overwrite', 'never', '--no-cache', '--no-lock'] + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else [])"
+new = ", '--no-cache'] + (['--dry-run', '-vv', '--overwrite', 'never', '--no-lock'] if restic_restore_mode == 'dry-run' else [])"
+if old not in t:
+    raise SystemExit("base flags missing")
+p.write_text(t.replace(old, new, 1))
+EOF
+expect_fail "no-lock and overwrite never only in dry-run branch" "base argv must contain the literal"
+
 echo "check-selftest: $pass ok, $failed failed"
 [ "$failed" -eq 0 ]
