@@ -1,0 +1,2 @@
+# pi-a is the infrastructure node. Its address comes from ~/.ssh/config.
+expected_hostname: infrastructure

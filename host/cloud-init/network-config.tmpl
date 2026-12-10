@@ -1,0 +1,19 @@
+# Minimal network-config (netplan v2) for the docker-gitops nodes.
+# Rendered and staged next to user-data by `just stage`.
+#
+# DHCP on any wired interface; the router hands each node its reserved
+# address. Matching "e*" covers both eth0 and end0 naming. No Wi-Fi block:
+# never add one here (it would carry a Wi-Fi key onto the card).
+#
+# UNVERIFIED on a live card: Raspberry Pi OS Trixie's cloud-init and netplan
+# with the NetworkManager renderer. Skip staging this file with
+# STAGE_NETWORK=0 if the image's own network-config already works.
+network:
+  version: 2
+  renderer: NetworkManager
+  ethernets:
+    wired:
+      match:
+        name: "e*"
+      dhcp4: true
+      optional: true

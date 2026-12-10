@@ -1,0 +1,82 @@
+# core only. NFSv4-only server, installed but left DISABLED (Malis N3):
+# `just nfs-enable pi-b` starts it after bootstrap.sh has applied the
+# firewall and written the export. The exports file stays in bootstrap.sh.
+- name: Create /etc/nfs.conf.d
+  ansible.builtin.file:
+    path: /etc/nfs.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: NFSv3 off (before the package exists)
+  ansible.builtin.copy:
+    dest: /etc/nfs.conf.d/10-homelab.conf
+    content: "[nfsd]\nvers3=n\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Mask rpcbind and statd (before the package exists)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop: "{{ core_nfs_masked_units }}"
+
+- name: Remove a leftover policy-rc.d from a prior interrupted run
+  ansible.builtin.include_tasks: cleanup_policy_rcd.yml
+
+- name: Install or upgrade nfs-kernel-server without letting postinst start it
+  # Always go through policy-rc.d, including upgrades. state: latest is
+  # idempotent: no change when the installed package is already the newest.
+  block:
+    - name: Check for an existing policy-rc.d
+      ansible.builtin.stat:
+        path: "{{ core_nfs_policy_path }}"
+      register: core_nfs_policy
+
+    - name: Refuse to replace someone else's policy-rc.d
+      ansible.builtin.assert:
+        that: not core_nfs_policy.stat.exists
+        fail_msg: "{{ core_nfs_policy_path }} already exists; remove it or install nfs-kernel-server by hand."
+        quiet: true
+
+    - name: Temporary policy-rc.d that denies service starts (exit 101)
+      ansible.builtin.copy:
+        dest: "{{ core_nfs_policy_path }}"
+        content: "#!/bin/sh\n# Temporary, {{ core_nfs_policy_marker }}; removed after the install.\nexit 101\n"
+        owner: root
+        group: root
+        mode: "0755"
+      register: core_nfs_policy_written
+
+    - name: Install nfs-kernel-server (latest from the configured repos)
+      ansible.builtin.apt:
+        name: nfs-kernel-server
+        state: latest
+  always:
+    - name: Remove the temporary policy-rc.d
+      ansible.builtin.file:
+        path: "{{ core_nfs_policy_path }}"
+        state: absent
+      when: core_nfs_policy_written is defined and core_nfs_policy_written is changed
+
+# Unconditional (Malis F3): if the connection died after apt finished but
+# before the always block ran, the next run skips the install block and
+# would otherwise leave policy-rc.d in place forever.
+- name: Remove a leftover policy-rc.d after the install block
+  ansible.builtin.include_tasks: cleanup_policy_rcd.yml
+
+- name: Check for firewall.env (bootstrap.sh has run on this node)
+  ansible.builtin.stat:
+    path: /etc/homelab/firewall.env
+  register: core_nfs_fw_env
+
+# Fresh node only. On a live node (after bootstrap.sh and `just nfs-enable`)
+# a re-run leaves nfs-server as it is.
+- name: Fresh node - leave nfs-server disabled and stopped until `just nfs-enable`
+  ansible.builtin.systemd_service:
+    name: nfs-server
+    enabled: false
+    state: stopped
+  when: not core_nfs_fw_env.stat.exists

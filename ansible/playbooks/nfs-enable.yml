@@ -1,0 +1,43 @@
+# Run only through `just nfs-enable pi-b`, after bootstrap.sh has applied the
+# firewall and written the export (Malis N3).
+- name: Enable and start nfs-server (core)
+  hosts: core
+  tasks:
+    - name: Secret preflight
+      ansible.builtin.import_role:
+        name: secret_preflight
+
+    - name: Check firewall.env and the export
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/homelab/firewall.env
+        - /etc/exports.d/paperless.exports
+      register: nfs_prereq
+
+    - name: Assert bootstrap.sh has written both
+      ansible.builtin.assert:
+        that: item.stat.exists
+        fail_msg: "{{ item.item }} is missing; run bootstrap.sh first."
+        quiet: true
+      loop: "{{ nfs_prereq.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Is the early firewall unit active?
+      ansible.builtin.command: systemctl is-active homelab-firewall-early.service
+      register: nfs_fw_active
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the early firewall unit is active
+      ansible.builtin.assert:
+        that: nfs_fw_active.stdout | trim == 'active'
+        fail_msg: "homelab-firewall-early is not active; nfs-server stays off."
+        quiet: true
+
+    - name: Enable and start nfs-server
+      ansible.builtin.systemd_service:
+        name: nfs-server
+        enabled: true
+        state: started

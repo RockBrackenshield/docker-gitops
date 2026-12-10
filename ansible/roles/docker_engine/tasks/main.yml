@@ -1,0 +1,218 @@
+# Installs the engine only. No network, container or compose project is
+# created here or anywhere in ansible/ (`just check` enforces it).
+# The role installs exactly: docker-ce, docker-ce-cli, containerd.io,
+# docker-buildx-plugin and docker-compose-plugin. docker-ce and docker-ce-cli
+# are held to major 5:<docker_engine_major>.* by an apt preferences file this
+# role owns and rewrites. docker-ce-rootless-extras is in that file (same 5:
+# epoch, listed in docker-ce's Recommends) but is not installed:
+# install_recommends is false. containerd.io, docker-compose-plugin and
+# docker-buildx-plugin do not use the 5:<major> epoch scheme, so they are not
+# in that file and install as latest from the Docker apt repo.
+- name: Assert docker_engine_major is a single integer
+  ansible.builtin.assert:
+    that:
+      - docker_engine_major is defined
+      - docker_engine_major | string is match('^[1-9][0-9]*\Z')
+    fail_msg: >-
+      Set docker_engine_major in inventory/group_vars/docker_hosts.yml to a
+      single integer (the Docker Engine major: the number before the first dot
+      in `docker version` Server Version on a node). It is still unset or not
+      an integer. Do not guess the number.
+    quiet: true
+
+- name: Assert arm64
+  ansible.builtin.assert:
+    that: ansible_facts['architecture'] == 'aarch64'
+    quiet: true
+
+- name: Create /etc/docker
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write daemon.json before the engine exists (same as host/*/user-data)
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create /etc/apt/keyrings
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check for the trusted Docker key
+  ansible.builtin.stat:
+    path: /etc/apt/keyrings/docker.asc
+  register: docker_key
+
+- name: Fetch, check and trust Docker's apt key
+  when: not docker_key.stat.exists or docker_key.stat.size == 0
+  block:
+    - name: Make a scratch directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: docker_tmp
+
+    - name: Download Docker's apt key
+      ansible.builtin.get_url:
+        url: "{{ docker_apt_key_url }}"
+        dest: "{{ docker_tmp.path }}/docker.asc"
+        mode: "0644"
+
+    - name: Read the key's fingerprints
+      ansible.builtin.command:
+        argv: [gpg, --show-keys, --with-colons, "{{ docker_tmp.path }}/docker.asc"]
+      environment:
+        GNUPGHOME: "{{ docker_tmp.path }}"
+      register: docker_key_colons
+      changed_when: false
+
+    - name: Assert exactly one key with the expected fingerprint
+      ansible.builtin.assert:
+        that:
+          - docker_key_colons.stdout_lines | select('match', '^pub:') | list | length == 1
+          - (docker_key_colons.stdout_lines | select('match', '^fpr:') | first).split(':')[9]
+            == docker_apt_key_fingerprint
+        fail_msg: "Docker apt key fingerprint mismatch; not trusting it."
+        quiet: true
+
+    - name: Trust the key
+      ansible.builtin.copy:
+        src: "{{ docker_tmp.path }}/docker.asc"
+        dest: /etc/apt/keyrings/docker.asc
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+  always:
+    - name: Remove the scratch directory
+      ansible.builtin.file:
+        path: "{{ docker_tmp.path }}"
+        state: absent
+      when: docker_tmp.path is defined
+
+- name: Add Docker's deb822 source (arm64, this Debian suite)
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: ["{{ docker_apt_repo_url }}"]
+    suites: ["{{ ansible_facts['distribution_release'] }}"]
+    components: [stable]
+    architectures: [arm64]
+    signed_by: /etc/apt/keyrings/docker.asc
+  register: docker_repo
+
+- name: Refresh apt after adding the source
+  ansible.builtin.apt:
+    update_cache: true
+  when: docker_repo is changed
+
+- name: Read the installed docker-ce version, if any
+  # Not installed is OK (fresh node). A version already above the hold
+  # must fail loudly rather than leave the node as-is without a message.
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, -f, '${Version}', docker-ce]
+  register: docker_ce_installed
+  changed_when: false
+  failed_when: false
+
+- name: Assert the installed docker-ce major is not above docker_engine_major
+  ansible.builtin.assert:
+    that:
+      - docker_ce_installed.rc != 0 or docker_ce_installed.stdout | trim | length == 0 or (docker_ce_installed.stdout | trim | regex_replace('^[0-9]+:', '')).split('.')[0] | int <= docker_engine_major | int
+    fail_msg: >-
+      Installed docker-ce is already on a newer major than docker_engine_major.
+      Refusing to continue. Set docker_engine_major to the installed major,
+      or leave this node as it is. apt will not downgrade (pin priority 990).
+    quiet: true
+
+- name: Write the Docker Engine major hold (rewritten every run)
+  # First specific-form record wins (apt_preferences(5)). 990 on 5:<major>.*
+  # plus -1 on every other version of these packages keeps apt upgrade and
+  # unattended-upgrades inside the major and never downgrades (P > 1000 would).
+  ansible.builtin.copy:
+    dest: "{{ docker_engine_pin_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by the docker_engine role. Rewritten from docker_engine_major.
+      # Stanza order is load-bearing: the 5:<major>.* record must come first.
+
+      Package: docker-ce docker-ce-cli docker-ce-rootless-extras
+      Pin: version 5:{{ docker_engine_major }}.*
+      Pin-Priority: 990
+
+      Package: docker-ce docker-ce-cli docker-ce-rootless-extras
+      Pin: version *
+      Pin-Priority: -1
+  register: docker_pin
+
+- name: Refresh apt after a repo or pin change
+  ansible.builtin.apt:
+    update_cache: true
+  when: docker_repo is changed or docker_pin is changed
+
+- name: Install Docker packages (present; site and first-run do not upgrade)
+  # Installs exactly docker-ce, docker-ce-cli, containerd.io,
+  # docker-buildx-plugin and docker-compose-plugin. Route A: a normal
+  # run is state: present so day-2 `just site` will not upgrade Docker
+  # or restart the daemon. install_recommends is false so
+  # docker-ce-rootless-extras is not pulled in; it is still held by the
+  # pin file if present. containerd.io has no major hold (Rock, Dec 6,
+  # 2026, 7:33 AM ET) and is installed present here, latest only via
+  # just upgrade-docker.
+  ansible.builtin.apt:
+    name: "{{ docker_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+  when: not (docker_engine_upgrade | bool)
+
+- name: Upgrade Docker packages to latest within the major hold
+  # Only `just upgrade-docker`. state: latest is idempotent within the
+  # 990 pin: apt upgrades docker-ce/cli to the newest 5:<major>.* and
+  # the unpinned packages (containerd.io, compose, buildx) to latest.
+  ansible.builtin.apt:
+    name: "{{ docker_packages }}"
+    state: latest
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+  when: docker_engine_upgrade | bool
+
+- name: Read installed Docker package versions
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - -W
+      - -f
+      - '${Package} ${Version}\n'
+      - docker-ce
+      - containerd.io
+      - docker-compose-plugin
+  register: docker_engine_dpkg
+  changed_when: false
+
+- name: Record installed Docker package versions (no secrets)
+  ansible.builtin.debug:
+    msg: "{{ docker_engine_dpkg.stdout_lines }}"
+
+# Starting dockerd on install is accepted parity with host/*/user-data
+# (Malis N8): no containers exist yet, and bootstrap.sh preflight needs it.
+- name: Enable Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started

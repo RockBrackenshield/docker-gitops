@@ -1,0 +1,163 @@
+# Replaces cloud-init's NOPASSWD:ALL with password-required sudo for the
+# admin user (host/README.md "sudo after first boot"). Its own playbook and
+# `just finalize HOST` recipe ([confirm], -K); never in site.yml.
+# Ansible never sets, hashes or stores the password: set it first with
+# `just set-sudo-password HOST`. With -K, Ansible holds the become password
+# in memory for this run. Keep a second SSH session open until the end.
+# The become-method check lives in secret_preflight (no default filter).
+- name: Read the admin user's password status (passwd -S, never the shadow file)
+  ansible.builtin.command:
+    argv: [passwd, -S, "{{ admin_user }}"]
+  register: sudo_pw_status
+  changed_when: false
+  no_log: true
+
+- name: Assert the admin user has a usable password (status P)
+  ansible.builtin.assert:
+    that: (sudo_pw_status.stdout.split() | length > 1) and sudo_pw_status.stdout.split()[1] == 'P'
+    fail_msg: "The admin user has no usable password. Run `just set-sudo-password HOST` first."
+    quiet: true
+  no_log: true
+
+- name: Check the file to rewrite exists
+  ansible.builtin.stat:
+    path: "{{ sudo_finalize_file }}"
+  register: sudo_target
+
+- name: Assert it is cloud-init's file
+  ansible.builtin.assert:
+    that: sudo_target.stat.exists and sudo_target.stat.isreg
+    fail_msg: "{{ sudo_finalize_file }} not found; this node was not set up by host/cloud-init."
+    quiet: true
+
+- name: List files outside it that still grant NOPASSWD
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - >-
+        for f in /etc/sudoers /etc/sudoers.d/*; do
+        [ -f "$f" ] || continue;
+        [ "$f" = "$1" ] && continue;
+        grep -Eq '^[^#]*NOPASSWD' "$f" && echo "$f";
+        done; true
+      - sh
+      - "{{ sudo_finalize_file }}"
+  register: sudo_other_nopasswd
+  changed_when: false
+
+- name: Assert no other NOPASSWD grant remains
+  ansible.builtin.assert:
+    that: sudo_other_nopasswd.stdout | trim | length == 0
+    fail_msg: "Other NOPASSWD grants found in: {{ sudo_other_nopasswd.stdout_lines | join(', ') }}"
+    quiet: true
+
+- name: Check for a leftover revert timer from a prior run
+  ansible.builtin.command:
+    argv: [systemctl, is-active, homelab-sudo-revert.timer]
+  register: sudo_revert_active
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to continue while a revert timer is still pending
+  ansible.builtin.assert:
+    that: sudo_revert_active.stdout | trim != 'active'
+    fail_msg: >-
+      homelab-sudo-revert.timer is still active from a prior run. Wait for it
+      to fire, or cancel it yourself (`systemctl stop homelab-sudo-revert.timer`)
+      if the previous change should stand.
+    quiet: true
+
+- name: Clear failed leftover revert units so systemd-run can reuse the name
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, homelab-sudo-revert.timer, homelab-sudo-revert.service]
+  changed_when: false
+  failed_when: false
+
+- name: Check whether the rewrite would change anything
+  ansible.builtin.copy:
+    dest: "{{ sudo_finalize_file }}"
+    content: "{{ admin_user }} ALL=(ALL) ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+  check_mode: true
+  register: sudo_would_change
+  no_log: true
+
+- name: Rewrite sudoers behind a timed revert
+  when: sudo_would_change is changed
+  block:
+    - name: Back up the current file to /root (not loaded by sudo)
+      ansible.builtin.copy:
+        src: "{{ sudo_finalize_file }}"
+        dest: /root/90-cloud-init-users.ansible-bak
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0400"
+
+    - name: Schedule the timed revert ({{ sudo_revert_minutes }} min)
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --unit=homelab-sudo-revert
+          - --on-active={{ sudo_revert_minutes }}min
+          - /usr/bin/install
+          - -m
+          - "0440"
+          - -o
+          - root
+          - -g
+          - root
+          - /root/90-cloud-init-users.ansible-bak
+          - "{{ sudo_finalize_file }}"
+      changed_when: true
+
+    - name: Write the password-required rule (validated by visudo)
+      ansible.builtin.copy:
+        dest: "{{ sudo_finalize_file }}"
+        content: "{{ admin_user }} ALL=(ALL) ALL\n"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+      no_log: true
+
+    - name: Check the whole sudoers tree
+      ansible.builtin.command: /usr/sbin/visudo -c
+      changed_when: false
+
+    - name: Drop the persistent session so the next become is fresh
+      ansible.builtin.meta: reset_connection
+
+    - name: Fresh become with the password (-K)
+      ansible.builtin.command: /usr/bin/true
+      changed_when: false
+
+    - name: Cancel the timed revert (the fresh become worked)
+      ansible.builtin.command: systemctl stop homelab-sudo-revert.timer
+      changed_when: true
+  rescue:
+    - name: Notice - the timed revert will restore passwordless sudo
+      ansible.builtin.fail:
+        msg: >-
+          The play failed after a revert timer was scheduled. In
+          {{ sudo_revert_minutes }} minutes the previous sudoers file will be
+          restored, including passwordless sudo. Do not cancel the timer.
+          Keep the second SSH session open.
+
+- name: Drop the persistent session so the next become is fresh
+  when: sudo_would_change is not changed
+  ansible.builtin.meta: reset_connection
+
+- name: Fresh become with the password (-K)
+  ansible.builtin.command: /usr/bin/true
+  when: sudo_would_change is not changed
+  changed_when: false
+
+- name: Reminder
+  ansible.builtin.debug:
+    msg: >-
+      In your second SSH session run `sudo -k && sudo true`: it must ask for
+      the password and succeed before you close the first session.

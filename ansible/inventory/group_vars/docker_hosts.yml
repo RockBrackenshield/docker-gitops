@@ -1,0 +1,42 @@
+# Docker Engine from Docker's Debian arm64 repository.
+docker_apt_key_url: https://download.docker.com/linux/debian/gpg
+docker_apt_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+docker_apt_repo_url: https://download.docker.com/linux/debian
+# Docker Engine major hold (Rock, Dec 6, 2026, 7:12 and 7:33 AM ET).
+# Set from `docker version` Server Version on the nodes (major 29 on
+# both). Changing major is this one line; the role rewrites
+# /etc/apt/preferences.d/docker-ce-major. The role still fails closed if
+# this is unset or not an integer, or if installed docker-ce is already
+# on a newer major.
+docker_engine_major: 29
+
+# bws 2.1.0 (same pins as host/bootstrap.sh and host/README.md).
+bws_version: "2.1.0"
+bws_zip_url: https://github.com/bitwarden/sdk-sm/releases/download/bws-v2.1.0/bws-aarch64-unknown-linux-gnu-2.1.0.zip
+bws_zip_sha256: 18253757286e119d450133a87eb463bf8c1ce418ce24c834f4f250d60cba6f9e
+bws_bin_sha256: 3633cb277faf94fb446fa8eff492d447ed4b1b1fbc2bbf59528e034c06bdc167
+
+# restic from the distro apt repo, for the restore role only (no host Backrest;
+# Backrest stays the Docker SOP for scheduled backups). The role installs
+# whatever the configured apt sources currently offer (state: latest) and
+# asserts the installed binary is >= 0.17.0 (needed for --dry-run and
+# --overwrite). Check what would be installed with `apt-cache policy restic`.
+# Never restore into these (host/README.md, runbook Part E). Tailscale and
+# Dockhand are started by bootstrap.sh and own state there; the rest is
+# outside the backed-up tree or transient.
+restic_hard_excludes:
+  - /srv/homelab/tailscale
+  - /srv/homelab/dockhand
+  - /srv/backrest
+  - /srv/homelab/paperless/consume
+  - /srv/paperless
+  - /srv/romm/db
+
+# Directories every node gets (host/*/user-data).
+host_dirs_common:
+  - /srv/homelab/backrest/data
+  - /srv/homelab/backrest/config
+  - /srv/backrest/cache
+  - /srv/backrest/tmp
+host_dirs_private:
+  - /srv/backrest/secrets

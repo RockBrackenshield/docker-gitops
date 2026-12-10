@@ -1,0 +1,22 @@
+# The four lines on stdin, in the order restic-stdin.sh reads them: repository,
+# keyID, applicationKey, repository password (names: restic_secret_names).
+- name: List snapshots
+  ansible.builtin.command:
+    argv: ["{{ restic_restore_wrapper }}", snapshots, --no-cache, --no-lock]
+    stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
+  register: restic_restore_list
+  no_log: true
+  changed_when: false
+  failed_when: false
+
+- name: Assert the listing worked
+  ansible.builtin.assert:
+    that: restic_restore_list.rc == 0
+    fail_msg: >-
+      restic snapshots failed (rc {{ restic_restore_list.rc }}). Stderr is omitted because restic can
+      print the repository URL; rerun by hand for detail.
+    quiet: true
+
+- name: Show the snapshots
+  ansible.builtin.debug:
+    msg: "{{ restic_restore_list.stdout_lines }}"

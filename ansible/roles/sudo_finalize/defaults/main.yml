@@ -1,0 +1,2 @@
+sudo_finalize_file: /etc/sudoers.d/90-cloud-init-users
+sudo_revert_minutes: 5

@@ -1,0 +1,40 @@
+# Plain names for values that live in the gitignored, encrypted vault file
+# (group_vars/all/vault.yml; see vault.example.yml next to it). The vault
+# holds identifiers only. Credentials stay in Bitwarden Secrets Manager.
+admin_user: "{{ vault_admin_user }}"
+infra_lan_ip: "{{ vault_infra_lan_ip }}"
+ssh_public_key_file: "{{ vault_ssh_public_key_file }}"
+
+ansible_user: "{{ admin_user }}"
+
+# Public repository cloned onto each node (same URL as host/*/user-data).
+homelab_repo_url: https://github.com/RockBrackenshield/docker-gitops.git
+homelab_repo_dest: /srv/homelab/docker-gitops
+# homelab_repo_commit has no default on purpose: pass the 40-hex merge
+# commit (`just first-run <host> <commit>`); branch names are refused.
+
+homelab_timezone: America/Detroit
+homelab_locale: en_US.UTF-8
+
+# Connection and become pins (Malis R1). These must be variables, not only
+# ansible.cfg settings: PlayContext.update_vars skips every property whose
+# name contains "become" (ansible-core 2.15.0 and devel,
+# lib/ansible/playbook/play_context.py), so become_method from ansible.cfg
+# never appears as ansible_become_method. The same update_vars loop injects
+# PlayContext.pipelining as ansible_pipelining and ansible_ssh_pipelining.
+# That attribute defaults to C.ANSIBLE_PIPELINING, whose ini sections in
+# ansible-core 2.15 and 2.18 base.yml are only [defaults] and [connection],
+# not [ssh_connection]. With pipelining set only under [ssh_connection],
+# the injected value is False and would fail the preflight (and can
+# override the ssh plugin setting; ansible/ansible#76572). ansible_connection
+# is exposed (property name "connection"), but the default transport is
+# "smart" in 2.15 and "ssh" in 2.18; pin ssh so the assert cannot see smart.
+ansible_become_method: sudo
+ansible_connection: ssh
+ansible_pipelining: true
+ansible_ssh_pipelining: true
+
+# TOFU (Rock, Dec 6, 2026, 7:35 AM ET). Same option as ansible.cfg ssh_args.
+# host_key_checking stays on (ansible.cfg). Never set this to
+# StrictHostKeyChecking=no.
+ansible_ssh_extra_args: "-o StrictHostKeyChecking=accept-new"

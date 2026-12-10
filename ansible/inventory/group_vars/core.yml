@@ -1,0 +1,40 @@
+node_role: core
+# host/core/user-data. Paperless ownership is left to bootstrap.sh (its IDs
+# live in Bitwarden); these are created root-owned 0755 as user-data does.
+host_dirs_node:
+  - /srv/homelab/romm/resources
+  - /srv/homelab/romm/redis-data
+  - /srv/homelab/romm/library
+  - /srv/homelab/romm/assets
+  - /srv/homelab/romm/config
+  - /srv/homelab/shelfmark/books
+  - /srv/homelab/shelfmark/config
+  - /srv/romm/db
+  - /srv/romm/dump
+  - /srv/homelab/paperless/data
+  - /srv/homelab/paperless/media
+  - /srv/homelab/paperless/export
+  - /srv/homelab/paperless/dump
+  - /srv/homelab/paperless/consume/smb
+  - /srv/homelab/paperless/consume/nfs
+  - /srv/paperless/db
+  - /srv/paperless/broker
+host_dirs_root_only: []
+
+# Restore (just restore-*): see infrastructure.yml. The key pair may be shared
+# between nodes; the repository string and password are per node.
+restic_secret_names:
+  - RESTIC_ENV_REPOSITORY_CORE
+  - RESTIC_ENV_B2_KEY_ID
+  - RESTIC_ENV_B2_APPLICATION_KEY
+  - BACKREST_REPO_PASSWORD_CORE
+# The whole /srv/homelab tree, matching Backrest (Rock, Dec 6, 2026, 7:33 AM ET),
+# plus /srv/romm/dump (Rock, Dec 6, 2026, 7:40 AM ET: added to Core's Backrest
+# plan and therefore to this restore set). Hard excludes under an include
+# (Paperless consume; Tailscale/Dockhand if they appear) are passed as
+# restic --exclude. /srv/romm/db stays a hard exclude (live MariaDB; rebuild
+# from the dump). /srv/romm itself is not an include: the parent-include
+# rule would allow it only with --exclude of /srv/romm/db.
+restic_restore_paths:
+  - /srv/homelab
+  - /srv/romm/dump

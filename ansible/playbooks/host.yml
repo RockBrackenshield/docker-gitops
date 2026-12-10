@@ -1,0 +1,21 @@
+- name: Repo clone, directories, bws, firewall units
+  hosts: docker_hosts
+  serial: 1
+  roles:
+    - secret_preflight
+    - homelab_repo
+    - host_dirs
+    - dockhand_prereqs
+    - firewall_units
+
+- name: DNS fallback (infrastructure)
+  hosts: infrastructure
+  roles:
+    - secret_preflight
+    - dns_fallback
+
+- name: NFS server installed, left disabled (core)
+  hosts: core
+  roles:
+    - secret_preflight
+    - core_nfs

@@ -1,0 +1,12 @@
+# Never dist-upgrade a live node from a re-runnable play; host OS updates
+# follow docs/runbooks/host-os-updates.md.
+apt_dist_upgrade: false
+common_packages:
+  - git
+  - curl
+  - ca-certificates
+  - gnupg
+  - unzip
+  - iptables
+  - rsync
+  - python3-apt

@@ -1,0 +1,6 @@
+- name: Docker Engine (installed and enabled; nothing else started)
+  hosts: docker_hosts
+  serial: 1
+  roles:
+    - secret_preflight
+    - docker_engine

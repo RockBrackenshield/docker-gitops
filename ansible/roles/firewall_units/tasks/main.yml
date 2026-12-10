@@ -1,0 +1,82 @@
+# Installs the firewall script and units byte for byte from the clone, like
+# bootstrap.sh install_file, but only on a fresh node. On a live node
+# (firewall.env exists) it compares and FAILS on drift instead of
+# overwriting (Malis N4). It never enables, starts or restarts any firewall
+# unit and never writes firewall.env: bootstrap.sh step 4 does that.
+- name: Check for firewall.env (written only by bootstrap.sh)
+  ansible.builtin.stat:
+    path: "{{ firewall_env }}"
+  register: fw_env
+
+- name: Hash the clone's script and units
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+  loop: "{{ [firewall_script_src] + (firewall_units | map('regex_replace', '^', homelab_repo_dest ~ '/host/firewall/') | list) }}"
+  register: fw_src
+
+- name: Hash the installed script and units
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+  loop: "{{ [firewall_script_dest] + (firewall_units | map('regex_replace', '^', '/etc/systemd/system/') | list) }}"
+  register: fw_dst
+
+- name: Assert the clone has every source file
+  ansible.builtin.assert:
+    that: item.stat.exists
+    quiet: true
+  loop: "{{ fw_src.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Live node - fail on drift instead of overwriting
+  ansible.builtin.assert:
+    that: item.1.stat.exists and item.1.stat.checksum == item.0.stat.checksum
+    fail_msg: >-
+      {{ item.1.item }} differs from the clone at this commit. Not overwriting a
+      live firewall; check which is newer and use bootstrap.sh.
+    quiet: true
+  loop: "{{ fw_src.results | zip(fw_dst.results) | list }}"
+  loop_control:
+    label: "{{ item.1.item }}"
+  when: fw_env.stat.exists
+
+- name: Fresh node - install the script (0755)
+  ansible.builtin.copy:
+    src: "{{ firewall_script_src }}"
+    dest: "{{ firewall_script_dest }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  when: not fw_env.stat.exists
+
+- name: Fresh node - install the units (0644)
+  ansible.builtin.copy:
+    src: "{{ homelab_repo_dest }}/host/firewall/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ firewall_units }}"
+  register: fw_units_copied
+  when: not fw_env.stat.exists
+
+- name: Reload systemd (no unit is enabled or started)
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: fw_units_copied is changed
+
+- name: Read whether the early unit is enabled
+  ansible.builtin.command: systemctl is-enabled homelab-firewall-early.service
+  register: fw_early_enabled
+  changed_when: false
+  failed_when: false
+
+- name: Assert the early unit is not enabled while firewall.env is missing
+  ansible.builtin.assert:
+    that: fw_env.stat.exists or (fw_early_enabled.stdout | trim) not in ['enabled', 'enabled-runtime']
+    fail_msg: "homelab-firewall-early is enabled without firewall.env; Docker will not start. Run bootstrap.sh step 4."
+    quiet: true

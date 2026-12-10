@@ -1,0 +1,11 @@
+docker_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  - docker-compose-plugin
+# Apt preferences the role owns and rewrites on each run.
+docker_engine_pin_file: /etc/apt/preferences.d/docker-ce-major
+# false on site/first-run (state: present). just upgrade-docker sets true
+# so this role installs latest within the major hold (route A).
+docker_engine_upgrade: false

@@ -1,0 +1,166 @@
+# Dry-run and real restore. Same stdin contract as list.yml.
+
+- name: Check each restore target and every ancestor under /srv for a symlink
+  # Prints only ok, symlink or undetermined (no paths). Fails closed if the
+  # check cannot tell. A missing leaf is allowed; a dangling or live symlink
+  # at the target or on any ancestor under /srv is not.
+  ansible.builtin.command:
+    argv: ["{{ restic_restore_ancestor_check }}", "{{ item }}"]
+  loop: "{{ restic_restore_paths_clean }}"
+  register: restic_restore_target_anc
+  changed_when: false
+  failed_when: false
+  when: restic_restore_mode == 'restore'
+
+- name: Assert no restore target has a symlinked ancestor under /srv
+  ansible.builtin.assert:
+    that:
+      - item.rc == 0
+      - item.stdout | trim == 'ok'
+    fail_msg: >-
+      A restore target has a symlink at the path or on an ancestor under /srv,
+      or the check could not be completed (fail closed). Point restic_restore_paths
+      at real directories.
+    quiet: true
+  loop: "{{ restic_restore_target_anc.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: restic_restore_mode == 'restore'
+
+- name: Count non-directory entries already in each target
+  # Prints a number only, so no file names reach the output. -H: do not
+  # follow a symlink descendant; the target and ancestors were already
+  # refused if any of them is a symlink.
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, 'find -H "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null | wc -l', sh, "{{ item }}"]
+  loop: "{{ restic_restore_paths_clean }}"
+  register: restic_restore_target_scan
+  changed_when: false
+  when: restic_restore_mode == 'restore'
+
+- name: Assert every target is empty of files (unless forced)
+  ansible.builtin.assert:
+    that: (restic_restore_force | bool) or (item.stdout | trim | int == 0)
+    fail_msg: >-
+      {{ item.item }} already holds files. Restore only into a fresh node, or pass
+      restic_restore_force=true to add missing files (--overwrite never leaves
+      existing files alone).
+    quiet: true
+  loop: "{{ restic_restore_target_scan.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: restic_restore_mode == 'restore'
+
+- name: Read the snapshot's restore size
+  ansible.builtin.command:
+    argv: ["{{ restic_restore_wrapper }}", stats, "{{ restic_restore_snapshot }}", --mode, restore-size, --json, --no-cache, --no-lock]
+    stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
+  register: restic_restore_stats
+  no_log: true
+  changed_when: false
+  failed_when: false
+  when: restic_restore_space_check | bool
+
+- name: Read free bytes under /srv
+  ansible.builtin.command:
+    argv: [df, --output=avail, -B1, /srv]
+  register: restic_restore_free
+  changed_when: false
+  when: restic_restore_space_check | bool
+
+- name: Assert the whole snapshot fits with a margin
+  # Conservative: restic_restore_stats is the whole snapshot, not only the
+  # per-include targets (still under /srv). The new snapshot:subfolder runs
+  # do not change this check.
+  ansible.builtin.assert:
+    that:
+      - restic_restore_stats.rc == 0
+      - >-
+        (restic_restore_stats.stdout | from_json).total_size | int
+        + (restic_restore_space_margin_mb | int * 1048576)
+        < restic_restore_free.stdout_lines[1] | trim | int
+    fail_msg: >-
+      Space check failed (stats rc {{ restic_restore_stats.rc }}; the snapshot's restore size plus
+      {{ restic_restore_space_margin_mb }} MB must be below free space under /srv). Stderr is omitted
+      because restic can print the repository URL; rerun by hand for detail. Pass
+      restic_restore_space_check=false only after reading the size yourself.
+    quiet: true
+  when: restic_restore_space_check | bool
+
+# One restic run per include. snapshot:subfolder plus --target at that
+# path; excludes only, relative to the include (v0.18.0 docs: a subfolder
+# restore anchors filter locations at the subfolder root; restic Fatal if
+# --include and --exclude are combined).
+- name: Initialize the per-include restic argv list
+  ansible.builtin.set_fact:
+    restic_restore_commands: []
+
+- name: Build one restic argv per include
+  ansible.builtin.set_fact:
+    restic_restore_commands: "{{ restic_restore_commands + [{'path': item, 'argv': [restic_restore_wrapper, 'restore', restic_restore_snapshot ~ ':' ~ item, '--target', item, '--overwrite', 'never', '--no-cache', '--no-lock'] + (['--dry-run', '-vv'] if restic_restore_mode == 'dry-run' else []) + (restic_hard_excludes_clean | select('match', '^' ~ (item | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item | regex_escape), '--exclude=') | list)}] }}"
+  loop: "{{ restic_restore_paths_clean }}"
+
+- name: Assert one restic argv per include, in the same order
+  # An empty or short command list would skip both the exclude assert and
+  # the restore loop, and the play would succeed without restoring.
+  ansible.builtin.assert:
+    that:
+      - restic_restore_commands | length == restic_restore_paths_clean | length
+      - restic_restore_commands | map(attribute='path') | list == restic_restore_paths_clean
+    fail_msg: >-
+      restic_restore_commands does not have exactly one argv per path in
+      restic_restore_paths_clean (same order). Refusing to continue.
+    quiet: true
+
+- name: Assert every required exclude for each include appears in its argv
+  # Recomputed from the hard-exclude list, not from the list used to build
+  # the argv, so a dropped --exclude fails here.
+  ansible.builtin.assert:
+    that:
+      - item.argv[2] == (restic_restore_snapshot ~ ':' ~ item.path)
+      - item.argv[3] == '--target'
+      - item.argv[4] == item.path
+      - item.argv | select('match', '^--include') | list | length == 0
+      - (restic_hard_excludes_clean | select('match', '^' ~ (item.path | regex_escape) ~ '/') | map('regex_replace', '^' ~ (item.path | regex_escape), '--exclude=') | list | difference(item.argv)) | length == 0
+    fail_msg: >-
+      The argv for {{ item.path }} is missing a required relative --exclude
+      (or uses --include). Every hard exclude under this include must appear
+      as --exclude=<path relative to the include>.
+    quiet: true
+  loop: "{{ restic_restore_commands }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Restore (dry run lists what would change; a real run writes to disk)
+  ansible.builtin.command:
+    argv: "{{ item.argv }}"
+    stdin: "{{ lookup('ansible.builtin.pipe', (playbook_dir ~ '/../scripts/bws-get.sh') | quote ~ ' ' ~ (restic_secret_names | map('quote') | join(' '))) }}"
+  loop: "{{ restic_restore_commands }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: restic_restore_run
+  no_log: true
+  changed_when: restic_restore_mode == 'restore'
+  failed_when: false
+
+- name: Assert restic succeeded
+  # No loop over the secret register's .results: the default loop label
+  # prints the whole item (restic stdout/stderr, and possibly stdin).
+  ansible.builtin.assert:
+    that:
+      - restic_restore_run.results | map(attribute='rc') | reject('equalto', 0) | list | length == 0
+    fail_msg: >-
+      restic restore failed (rc {{ restic_restore_run.results | map(attribute='rc') | list }}).
+      Stderr is omitted because restic can print the repository URL; rerun by hand for detail.
+    quiet: true
+
+- name: Show each restore path and restic rc
+  ansible.builtin.debug:
+    msg: "{{ restic_restore_commands | map(attribute='path') | zip(restic_restore_run.results | map(attribute='rc')) | list }}"
+
+- name: Show filtered restic stdout
+  # One non-loop debug. stdout_lines only, flattened, minus any line that
+  # looks like a repository location (s3:, b2:, rest:, sftp:, ://, repository).
+  # stderr and invocation are not referenced.
+  ansible.builtin.debug:
+    msg: "{{ restic_restore_run.results | map(attribute='stdout_lines') | flatten | reject('search', '(?i)(s3:|b2:|rest:|sftp:|://|repository)') | list }}"

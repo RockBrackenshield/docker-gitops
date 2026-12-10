@@ -1,0 +1,13 @@
+# Per-run inputs. restic_restore_mode has no default on purpose (no default() in this
+# tree): the role asserts it is defined, so a direct ansible-playbook run
+# without -e restic_restore_mode=... fails. The justfile recipes set the mode.
+restic_restore_snapshot: ""
+restic_restore_confirm: ""
+restic_restore_force: false
+restic_restore_space_check: true
+restic_restore_space_margin_mb: 512
+restic_restore_bin: /usr/bin/restic
+# The wrapper is copied here for the run and removed afterwards.
+restic_restore_wrapper: /usr/local/sbin/homelab-restic-stdin
+# Copied for one restore run and removed afterwards, like the wrapper.
+restic_restore_ancestor_check: /usr/local/sbin/homelab-restic-ancestors

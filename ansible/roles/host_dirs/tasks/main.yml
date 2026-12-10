@@ -1,0 +1,40 @@
+# Bind-mount directories as host/*/user-data creates them. Missing ones are
+# created root:root 0755; existing ones are left alone, so a re-run never
+# resets the ownership bootstrap.sh sets (Paperless). Root-only directories
+# are always enforced 0700 root:root. /srv/homelab/ntfy and Paperless
+# ownership stay in bootstrap.sh step 2 (their IDs live in Bitwarden).
+- name: Check which directories exist
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ host_dirs_common + host_dirs_node }}"
+  register: host_dirs_stat
+
+- name: Assert none of them is something other than a directory
+  ansible.builtin.assert:
+    that: not item.stat.exists or item.stat.isdir
+    fail_msg: "{{ item.item }} exists and is not a directory."
+    quiet: true
+  loop: "{{ host_dirs_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Create missing directories (root:root 0755)
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ host_dirs_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
+
+- name: Root-only directories (0700 root:root)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop: "{{ host_dirs_private + host_dirs_root_only }}"

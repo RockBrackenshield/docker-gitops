@@ -1,0 +1,28 @@
+# Unconditional leftover cleanup (Malis F3). Safe to run before and after
+# the install block: if this role left a policy-rc.d behind, remove it; if
+# some other file is there, fail and do not touch it.
+- name: Check for policy-rc.d
+  ansible.builtin.stat:
+    path: "{{ core_nfs_policy_path }}"
+  register: core_nfs_policy_left
+
+- name: Read a leftover policy-rc.d
+  ansible.builtin.slurp:
+    src: "{{ core_nfs_policy_path }}"
+  register: core_nfs_policy_body
+  when: core_nfs_policy_left.stat.exists
+
+- name: Fail if policy-rc.d exists without this role's marker
+  ansible.builtin.assert:
+    that: core_nfs_policy_marker in (core_nfs_policy_body.content | b64decode)
+    fail_msg: >-
+      {{ core_nfs_policy_path }} exists and was not written by this role;
+      not removing it. Service starts on this node may be blocked.
+    quiet: true
+  when: core_nfs_policy_left.stat.exists
+
+- name: Remove a leftover policy-rc.d this role wrote
+  ansible.builtin.file:
+    path: "{{ core_nfs_policy_path }}"
+    state: absent
+  when: core_nfs_policy_left.stat.exists

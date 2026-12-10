@@ -1,0 +1,5 @@
+# Config only; ansible-lint is run by Rock on his workstation.
+profile: production
+exclude_paths:
+  - inventory/group_vars/all/vault.yml
+skip_list: []

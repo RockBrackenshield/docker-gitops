@@ -1,0 +1,84 @@
+# bws 2.1.0 at /usr/local/bin/bws on both nodes (bootstrap.sh preflight
+# requires it; Dockhand bind-mounts it on infrastructure). Same pins as
+# host/bootstrap.sh: the release zip's sha256, then the extracted binary's.
+- name: Check the installed bws
+  ansible.builtin.stat:
+    path: /usr/local/bin/bws
+    checksum_algorithm: sha256
+  register: bws_installed
+
+- name: Install bws from the pinned release zip
+  when: not bws_installed.stat.exists or bws_installed.stat.checksum != bws_bin_sha256
+  block:
+    - name: Make a scratch directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: bws_tmp
+
+    - name: Download the release zip (sha256 checked)
+      ansible.builtin.get_url:
+        url: "{{ bws_zip_url }}"
+        dest: "{{ bws_tmp.path }}/bws.zip"
+        checksum: "sha256:{{ bws_zip_sha256 }}"
+        mode: "0600"
+
+    - name: Extract it
+      ansible.builtin.unarchive:
+        src: "{{ bws_tmp.path }}/bws.zip"
+        dest: "{{ bws_tmp.path }}"
+        remote_src: true
+
+    - name: Hash the extracted binary
+      ansible.builtin.stat:
+        path: "{{ bws_tmp.path }}/bws"
+        checksum_algorithm: sha256
+      register: bws_new
+
+    - name: Assert the extracted binary matches the pin
+      ansible.builtin.assert:
+        that:
+          - bws_new.stat.exists
+          - bws_new.stat.checksum == bws_bin_sha256
+        fail_msg: "Extracted bws does not match bws_bin_sha256; not installing."
+        quiet: true
+
+    - name: Install it (root, 0755)
+      ansible.builtin.copy:
+        src: "{{ bws_tmp.path }}/bws"
+        dest: /usr/local/bin/bws
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+  always:
+    - name: Remove the scratch directory
+      ansible.builtin.file:
+        path: "{{ bws_tmp.path }}"
+        state: absent
+      when: bws_tmp.path is defined
+
+- name: Read the bws version
+  ansible.builtin.command: /usr/local/bin/bws --version
+  register: bws_version_out
+  changed_when: false
+
+- name: Assert bws {{ bws_version }}
+  ansible.builtin.assert:
+    that: bws_version_out.stdout | trim == 'bws ' ~ bws_version
+    quiet: true
+
+- name: Check the Dockhand data directory (infrastructure)
+  ansible.builtin.stat:
+    path: /srv/homelab/dockhand/data
+  register: dockhand_data
+  when: node_role == 'infrastructure'
+
+- name: Assert the Dockhand data directory is 0700 root:root
+  ansible.builtin.assert:
+    that:
+      - dockhand_data.stat.isdir
+      - dockhand_data.stat.mode == '0700'
+      - dockhand_data.stat.pw_name == 'root'
+      - dockhand_data.stat.gr_name == 'root'
+    quiet: true
+  when: node_role == 'infrastructure'

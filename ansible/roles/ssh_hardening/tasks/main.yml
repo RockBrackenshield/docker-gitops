@@ -1,0 +1,155 @@
+# Lockout guards: Malis review N1 / PLAN section 11.1. Keep a second SSH
+# session open while this runs, until the timer is cancelled.
+- name: Assert this play runs as the admin user over a key session
+  ansible.builtin.assert:
+    that:
+      - ansible_connection in ['ssh', 'ansible.builtin.ssh']
+      - ansible_user == admin_user
+      - not admin_user.startswith('<')
+    fail_msg: "Run over SSH as the admin user named in AllowUsers."
+    quiet: true
+  no_log: true
+
+- name: Find drop-ins that sort before ours and set any of the eight directives differently
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - "{{ lookup('ansible.builtin.file', 'earlier-dropins.sh') }}"
+      - sh
+      - "{{ ssh_dropin_path | basename }}"
+  environment:
+    SSH_ALLOW: "{{ admin_user }}"
+  register: ssh_earlier
+  changed_when: false
+  no_log: true
+
+- name: Assert no earlier drop-in overrides ours (first match wins in sshd)
+  ansible.builtin.assert:
+    that: ssh_earlier.stdout | trim | length == 0
+    fail_msg: "Earlier drop-ins set conflicting values: {{ ssh_earlier.stdout_lines | map('regex_replace', ':.*$', '') | unique | join(', ') }}"
+    quiet: true
+
+- name: Check for a leftover revert timer from a prior run
+  ansible.builtin.command:
+    argv: [systemctl, is-active, homelab-ssh-revert.timer]
+  register: ssh_revert_active
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to continue while a revert timer is still pending
+  ansible.builtin.assert:
+    that: ssh_revert_active.stdout | trim != 'active'
+    fail_msg: >-
+      homelab-ssh-revert.timer is still active from a prior run. Wait for it
+      to fire, or cancel it yourself (`systemctl stop homelab-ssh-revert.timer`)
+      if the previous change should stand.
+    quiet: true
+
+- name: Clear failed leftover revert units so systemd-run can reuse the name
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, homelab-ssh-revert.timer, homelab-ssh-revert.service]
+  changed_when: false
+  failed_when: false
+
+- name: Check whether the drop-in would change
+  ansible.builtin.template:
+    src: 10-homelab.conf.j2
+    dest: "{{ ssh_dropin_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  check_mode: true
+  register: ssh_would_change
+
+- name: Change the SSH drop-in behind a timed revert
+  when: ssh_would_change is changed
+  block:
+    - name: Check for an existing drop-in
+      ansible.builtin.stat:
+        path: "{{ ssh_dropin_path }}"
+      register: ssh_old
+
+    - name: Back up the existing drop-in to /root (outside sshd_config.d)
+      ansible.builtin.copy:
+        src: "{{ ssh_dropin_path }}"
+        dest: /root/10-homelab.conf.ansible-bak
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"
+      when: ssh_old.stat.exists
+
+    - name: Schedule the timed revert ({{ ssh_revert_minutes }} min)
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --unit=homelab-ssh-revert
+          - --on-active={{ ssh_revert_minutes }}min
+          - /bin/sh
+          - -c
+          - >-
+            {{ 'cp /root/10-homelab.conf.ansible-bak ' ~ ssh_dropin_path
+               if ssh_old.stat.exists else 'rm -f ' ~ ssh_dropin_path }}
+            && systemctl reload ssh
+      changed_when: true
+
+    - name: Write the drop-in (fragment validated by sshd -t -f)
+      ansible.builtin.template:
+        src: 10-homelab.conf.j2
+        dest: "{{ ssh_dropin_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/sshd -t -f %s
+
+    - name: Validate the whole sshd configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Reload sshd (not restart)
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+
+    - name: Drop the persistent SSH session
+      ansible.builtin.meta: reset_connection
+
+    - name: Open a new connection
+      ansible.builtin.ping:
+
+    - name: Cancel the timed revert (the new connection worked)
+      ansible.builtin.command: systemctl stop homelab-ssh-revert.timer
+      changed_when: true
+  rescue:
+    - name: Notice - the timed revert will restore the previous sshd drop-in
+      ansible.builtin.fail:
+        msg: >-
+          The play failed after a revert timer was scheduled. In
+          {{ ssh_revert_minutes }} minutes the previous sshd drop-in will be
+          restored (or the new file removed) and sshd reloaded. Do not
+          cancel the timer. Keep the second SSH session open.
+
+- name: Drop the persistent SSH session
+  when: ssh_would_change is not changed
+  ansible.builtin.meta: reset_connection
+
+- name: Open a new connection
+  ansible.builtin.ping:
+  when: ssh_would_change is not changed
+
+- name: Read the effective sshd settings
+  ansible.builtin.command: /usr/sbin/sshd -T
+  register: ssh_effective
+  changed_when: false
+  no_log: true
+
+- name: Assert the effective sshd settings (host/README.md Verify 2)
+  ansible.builtin.assert:
+    that: >-
+      (item.key ~ ' ' ~ item.value) in ssh_effective.stdout_lines
+    fail_msg: "sshd -T does not show the expected value for {{ item.key }}."
+    quiet: true
+  loop: "{{ ssh_directives | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"

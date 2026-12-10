@@ -1,0 +1,8 @@
+- name: Base OS, admin user check, SSH hardening
+  hosts: docker_hosts
+  serial: 1
+  roles:
+    - secret_preflight
+    - common
+    - users
+    - ssh_hardening
